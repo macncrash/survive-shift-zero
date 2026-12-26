@@ -1,0 +1,6 @@
+/target
+/dist_web
+.simready_cache
+.simready_index.json
+.DS_Store
+*.log

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A first-person factory survival game written in Rust, running on WebGPU.">
+<title>SURVIVE // SHIFT ZERO</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="hud.css">
+<style>
+  html { background: #07090d !important; }
+  #gpu-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: 0; }
+  #lock-hint {
+    position: absolute; left: 50%; top: 30%; transform: translateX(-50%); pointer-events: none;
+    font-size: 16px; color: var(--amber); text-shadow: 0 0 4px #000; visibility: hidden;
+  }
+  [data-mode='playing'].cursor-free #lock-hint { visibility: visible; }
+
+  #boot { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(#141b26, #07090d 70%); }
+  #boot::before {
+    content: ''; position: absolute; inset: 0 0 auto; height: 10px;
+    background: repeating-linear-gradient(-45deg, var(--amber) 0 14px, #14100a 14px 28px);
+  }
+  #boot section { position: relative; width: min(540px, 88vw); }
+  #boot h1 { font-size: clamp(48px, 9vw, 84px); margin: 0 0 24px; }
+  #boot .bar { height: 10px; margin: 8px 0; }
+  #boot .bar i { position: relative; overflow: hidden; }
+  #boot .bar i::after {
+    content: ''; position: absolute; inset: 0; animation: sweep 1.2s linear infinite;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+  }
+  @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  #boot-status { font-size: 12px; color: #c3ccd9; }
+  #notice { padding: 22px 24px; user-select: text; -webkit-user-select: text; }
+  #notice h2 { color: var(--amber); font-size: 26px; margin-bottom: 8px; }
+  #notice p { font: 14px/1.5 'Helvetica Neue', sans-serif; letter-spacing: 0; color: #c3ccd9; margin-bottom: 12px; }
+  #notice pre { background: rgba(0, 0, 0, 0.5); padding: 10px 12px; margin-bottom: 14px; overflow-x: auto; }
+  #notice a { color: var(--cyan); }
+</style>
+</head>
+<body data-mode="title">
+  <canvas id="gpu-canvas"></canvas>
+  <div id="hud-root"></div>
+  <div id="lock-hint">CLICK TO CAPTURE THE MOUSE</div>
+
+  <div id="boot">
+    <section>
+      <h1>SURVIVE<small>// SHIFT ZERO</small></h1>
+      <div id="loading">
+        <div class="bar"><i id="boot-fill"></i></div>
+        <div id="boot-status" class="mono" role="status">Starting&hellip;</div>
+      </div>
+      <div id="notice" class="panel" role="alert" hidden>
+        <h2 id="notice-title"></h2>
+        <p id="notice-text"></p>
+        <p><a href="https://github.com/macncrash/survive-shift-zero/blob/main/media/survive_demo.mp4">Watch the 40-second gameplay demo</a>, or run the native desktop build (macOS, Linux, Windows):</p>
+        <pre class="mono">git clone https://github.com/macncrash/survive-shift-zero
+cd survive-shift-zero
+cargo run --release</pre>
+        <button class="primary" id="reload">RELOAD</button>
+      </div>
+    </section>
+  </div>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const canvas = $('gpu-canvas');
+let game = null; // null until loaded, and again after a fatal error
+
+// ---- Boot screen ----
+
+function progress(ratio, status) {
+  $('boot-fill').style.transform = `scaleX(${ratio})`;
+  $('boot-status').textContent = status;
+}
+
+function fail(title, message) {
+  game = null;
+  if (document.pointerLockElement) document.exitPointerLock();
+  $('hud-root').hidden = true;
+  $('lock-hint').hidden = true;
+  $('loading').hidden = true;
+  $('notice-title').textContent = title;
+  $('notice-text').textContent = message;
+  $('notice').hidden = false;
+  $('boot').hidden = false;
+}
+const crash = (error) => {
+  console.error(error);
+  fail('SYSTEM FAULT', String((error && error.message) || error));
+};
+$('reload').addEventListener('click', () => location.reload());
+
+async function webgpuAvailable() {
+  try {
+    return Boolean(navigator.gpu && (await navigator.gpu.requestAdapter()));
+  } catch {
+    return false;
+  }
+}
+
+/** A lost GPU device leaves the canvas frozen without raising any error, so watch for it. */
+function watchForDeviceLoss() {
+  const request = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await request.apply(this, args);
+    device.lost.then(({ message }) => crash(new Error(`The GPU device was lost. ${message}`)));
+    return device;
+  };
+}
+
+// ---- Loading ----
+
+async function download(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not download ${url} (HTTP ${response.status})`);
+  return response;
+}
+
+async function downloadAssets() {
+  const manifestJson = await (await download('assets/manifest.json')).text();
+  const assets = Object.entries(JSON.parse(manifestJson).assets);
+  let loaded = 0;
+  const report = () =>
+    progress((loaded / assets.length) * 0.9, `Loaded ${loaded}/${assets.length} NVIDIA SimReady assets`);
+  report();
+  const bytes = await Promise.all(
+    assets.map(async ([, { modelUrl }]) => {
+      // The manifest's URLs are site-absolute, but the game may be hosted in a subdirectory.
+      const response = await download(modelUrl.replace(/^\/+/, ''));
+      const data = new Uint8Array(await response.arrayBuffer());
+      loaded += 1;
+      report();
+      return data;
+    }),
+  );
+  return { manifestJson, keys: assets.map(([key]) => key), bytes };
+}
+
+const loadScript = (src) =>
+  new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Could not load ${src}`));
+    document.body.append(script);
+  });
+
+/** Canvas size in device pixels; very dense displays are capped to keep 4x MSAA affordable. */
+function pixelSize() {
+  const scale = Math.min(window.devicePixelRatio || 1, 2);
+  return [canvas.clientWidth, canvas.clientHeight].map((n) => Math.max(1, Math.round(n * scale)));
+}
+
+// ---- Pointer lock ----
+
+const LOCK_RETRY_MS = 1300; // browsers refuse a new lock for about a second after Escape
+const LOCK_SETTLE_MS = 60; // motion right after locking can include a jump
+let wantLock = false;
+let lockChangedAt = -Infinity;
+let lockTriedAt = -Infinity;
+let lockMisses = 0; // attempts since the pointer was last locked
+const locked = () => document.pointerLockElement === canvas;
+/** The browser will not lock the pointer, so play with a free cursor instead. */
+const lockless = () => !locked() && lockMisses >= 3;
+
+function lockPointer() {
+  if (locked()) return;
+  lockTriedAt = performance.now();
+  lockMisses += 1;
+  // Success arrives as `pointerlockchange`. A refusal may reject, throw, or never settle.
+  try {
+    Promise.resolve(canvas.requestPointerLock()).catch(() => {});
+  } catch {}
+}
+
+document.addEventListener('pointerlockchange', () => {
+  lockChangedAt = performance.now();
+  if (locked()) lockMisses = 0;
+  if (!game) return;
+  if (!locked()) game.ui_action('{"type":"pause"}');
+  else if (!wantLock) document.exitPointerLock(); // the game was paused while the lock was pending
+});
+
+// ---- Input: hud.js reports keys, buttons, the wheel and menu clicks ----
+
+function connectInput(audio) {
+  const act = (type) => game.ui_action(JSON.stringify({ type }));
+
+  window.__WEB_IPC__ = (msg) => {
+    if (!game) return;
+    if (msg.type === 'keydown' || msg.type === 'mousedown' || msg.type in { play: 1, resume: 1, restart: 1, mute: 1 }) {
+      audio.unlock();
+    }
+    switch (msg.type) {
+      case 'keydown':
+        // Escape already paused the game by releasing the pointer; do not toggle it back.
+        if (msg.code === 'Escape' && !locked() && performance.now() - lockChangedAt < 300) return;
+        return game.set_key(msg.code, true);
+      case 'keyup':
+        return game.set_key(msg.code, false);
+      case 'mousedown':
+        // Without a lock this click captures the mouse instead of swinging.
+        if (!locked()) lockPointer();
+        if (!locked() && !lockless()) return;
+        return game.set_mouse_button(msg.button, true);
+      case 'mouseup':
+        return game.set_mouse_button(msg.button, false);
+      case 'wheel':
+        return game.wheel(msg.deltaY);
+      case 'play':
+      case 'resume':
+      case 'restart':
+        act(msg.type);
+        wantLock = true;
+        return void lockPointer();
+      default:
+        return game.ui_action(JSON.stringify(msg));
+    }
+  };
+
+  window.addEventListener('mousemove', (e) => {
+    if (game && (locked() || lockless()) && performance.now() - lockChangedAt > LOCK_SETTLE_MS) {
+      game.mouse_move(e.movementX, e.movementY);
+    }
+  });
+  window.addEventListener('blur', () => game && act('pause'));
+  document.addEventListener('visibilitychange', () => {
+    audio.setSuspended(document.hidden);
+    if (game && document.hidden) act('pause');
+  });
+}
+
+// ---- Main loop ----
+
+const HUD_PERIOD_MS = 1000 / 30;
+
+function run(audio) {
+  let last = performance.now();
+  let lastHud = -Infinity;
+  let mode = null;
+  let size = pixelSize();
+
+  const frame = (now) => {
+    if (!game) return;
+    const next = pixelSize();
+    let output;
+    try {
+      if (next[0] !== size[0] || next[1] !== size[1]) game.resize(...next);
+      size = next;
+      output = JSON.parse(game.tick(Math.max(0, now - last) / 1000));
+    } catch (error) {
+      return crash(error);
+    }
+    last = now;
+
+    for (const sound of output.sounds) audio.play(sound);
+    audio.setAmbient(output.gridOnline, output.efficiency);
+    audio.setMuted(output.hud.muted);
+
+    wantLock = output.pointerLockedWanted;
+    if (!wantLock && locked()) document.exitPointerLock();
+    // Only a recent click or key press entitles the page to a lock, so keep the retries rare.
+    if (wantLock && !locked() && navigator.userActivation?.isActive && now - lockTriedAt > LOCK_RETRY_MS) {
+      lockPointer();
+    }
+
+    if (output.hud.mode !== mode || now - lastHud >= HUD_PERIOD_MS - 2) {
+      mode = output.hud.mode;
+      lastHud = now;
+      window.__HUD_UPDATE__(output.hud, locked());
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+async function main() {
+  if (!(await webgpuAvailable())) {
+    return fail(
+      'WEBGPU REQUIRED',
+      'This game renders with WebGPU, which this browser or graphics driver does not provide. ' +
+        'Use Chrome 113+, Edge 113+ or Safari 26+ with hardware acceleration enabled, over HTTPS or localhost.',
+    );
+  }
+  watchForDeviceLoss();
+
+  const [assets, wasm, { WebAudio }] = await Promise.all([
+    downloadAssets(),
+    import('./pkg/survive.js').then(async (module) => {
+      await module.default();
+      return module;
+    }),
+    import('./web_audio.js'),
+  ]);
+
+  progress(0.95, 'Powering up the factory floor\u2026');
+  const created = await wasm.WebGame.create(canvas, ...pixelSize(), assets.manifestJson, assets.keys, assets.bytes);
+  const audio = new WebAudio();
+
+  // The HUD is the one the desktop build embeds.
+  $('hud-root').innerHTML = wasm.hud_markup();
+  window.__RECIPES__ = JSON.parse(wasm.hud_recipes());
+  game = created;
+  connectInput(audio);
+  await loadScript('hud.js');
+  $('boot').hidden = true;
+  run(audio);
+}
+
+main().catch(crash);
+</script>
+</body>
+</html>

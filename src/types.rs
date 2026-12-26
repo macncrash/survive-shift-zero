@@ -1,0 +1,478 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKey {
+    Generator,
+    Fabricator,
+    Welder,
+    Turret,
+    Conveyor,
+    Breaker,
+    Siren,
+    Workbench,
+    Rack,
+    Forklift,
+    Pallet,
+    Crate,
+    Box,
+    Drum,
+    Barricade,
+    Floodlight,
+    ScoutBot,
+    HeavyBot,
+    Charger,
+    Sledge,
+    Drill,
+    Medkit,
+    Battery,
+    Fuel,
+    Extinguisher,
+    Vending,
+}
+
+impl AssetKey {
+    pub const ALL: [AssetKey; 26] = [
+        AssetKey::Generator,
+        AssetKey::Fabricator,
+        AssetKey::Welder,
+        AssetKey::Turret,
+        AssetKey::Conveyor,
+        AssetKey::Breaker,
+        AssetKey::Siren,
+        AssetKey::Workbench,
+        AssetKey::Rack,
+        AssetKey::Forklift,
+        AssetKey::Pallet,
+        AssetKey::Crate,
+        AssetKey::Box,
+        AssetKey::Drum,
+        AssetKey::Barricade,
+        AssetKey::Floodlight,
+        AssetKey::ScoutBot,
+        AssetKey::HeavyBot,
+        AssetKey::Charger,
+        AssetKey::Sledge,
+        AssetKey::Drill,
+        AssetKey::Medkit,
+        AssetKey::Battery,
+        AssetKey::Fuel,
+        AssetKey::Extinguisher,
+        AssetKey::Vending,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AssetKey::Generator => "generator",
+            AssetKey::Fabricator => "fabricator",
+            AssetKey::Welder => "welder",
+            AssetKey::Turret => "turret",
+            AssetKey::Conveyor => "conveyor",
+            AssetKey::Breaker => "breaker",
+            AssetKey::Siren => "siren",
+            AssetKey::Workbench => "workbench",
+            AssetKey::Rack => "rack",
+            AssetKey::Forklift => "forklift",
+            AssetKey::Pallet => "pallet",
+            AssetKey::Crate => "crate",
+            AssetKey::Box => "box",
+            AssetKey::Drum => "drum",
+            AssetKey::Barricade => "barricade",
+            AssetKey::Floodlight => "floodlight",
+            AssetKey::ScoutBot => "scout_bot",
+            AssetKey::HeavyBot => "heavy_bot",
+            AssetKey::Charger => "charger",
+            AssetKey::Sledge => "sledge",
+            AssetKey::Drill => "drill",
+            AssetKey::Medkit => "medkit",
+            AssetKey::Battery => "battery",
+            AssetKey::Fuel => "fuel",
+            AssetKey::Extinguisher => "extinguisher",
+            AssetKey::Vending => "vending",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimReadyAssetMeta {
+    pub key: AssetKey,
+    pub simready_id: String,
+    pub label: String,
+    pub role: String,
+    pub model_url: String,
+    pub thumb_url: Option<String>,
+    pub dimensions: [f32; 3],
+    pub mass_kg: f32,
+    pub material: String,
+    pub density: f32,
+    pub friction: f32,
+    pub glb_bytes: u64,
+    pub license: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimReadyManifest {
+    pub dataset: String,
+    pub license: String,
+    pub count: usize,
+    pub assets: HashMap<AssetKey, SimReadyAssetMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildableType {
+    Barricade,
+    Floodlight,
+    Conveyor,
+    Fabricator,
+    Turret,
+    AuxGenerator,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BuildableRecipe {
+    pub kind: BuildableType,
+    pub slot: u8, // 3..=8
+    pub name: &'static str,
+    pub short_name: &'static str,
+    pub asset_key: AssetKey,
+    pub scrap_cost: i32,
+    pub circuit_cost: i32,
+    pub power_delta: i32,
+    pub max_hp: f32,
+    pub target_height: f32,
+}
+
+pub const BUILDABLE_RECIPES: [BuildableRecipe; 6] = [
+    BuildableRecipe {
+        kind: BuildableType::Barricade,
+        slot: 3,
+        name: "Steel Barricade",
+        short_name: "BARRICADE",
+        asset_key: AssetKey::Barricade,
+        scrap_cost: 15,
+        circuit_cost: 0,
+        power_delta: 0,
+        max_hp: 220.0,
+        target_height: 1.35,
+    },
+    BuildableRecipe {
+        kind: BuildableType::Floodlight,
+        slot: 4,
+        name: "Tripod Floodlight",
+        short_name: "FLOODLIGHT",
+        asset_key: AssetKey::Floodlight,
+        scrap_cost: 12,
+        circuit_cost: 3,
+        power_delta: -6,
+        max_hp: 90.0,
+        target_height: 1.95,
+    },
+    BuildableRecipe {
+        kind: BuildableType::Conveyor,
+        slot: 5,
+        name: "Conveyor Belt",
+        short_name: "CONVEYOR",
+        asset_key: AssetKey::Conveyor,
+        scrap_cost: 14,
+        circuit_cost: 3,
+        power_delta: -4,
+        max_hp: 130.0,
+        target_height: 1.0,
+    },
+    BuildableRecipe {
+        kind: BuildableType::Fabricator,
+        slot: 6,
+        name: "Auto-Fabricator",
+        short_name: "FABRICATOR",
+        asset_key: AssetKey::Fabricator,
+        scrap_cost: 24,
+        circuit_cost: 8,
+        power_delta: -12,
+        max_hp: 140.0,
+        target_height: 1.45,
+    },
+    BuildableRecipe {
+        kind: BuildableType::Turret,
+        slot: 7,
+        name: "Pressurized Arc Turret",
+        short_name: "ARC TURRET",
+        asset_key: AssetKey::Turret,
+        scrap_cost: 28,
+        circuit_cost: 10,
+        power_delta: -14,
+        max_hp: 150.0,
+        target_height: 1.45,
+    },
+    BuildableRecipe {
+        kind: BuildableType::AuxGenerator,
+        slot: 8,
+        name: "Aux Diesel Generator",
+        short_name: "AUX GEN",
+        asset_key: AssetKey::Generator,
+        scrap_cost: 32,
+        circuit_cost: 8,
+        power_delta: 40,
+        max_hp: 200.0,
+        target_height: 1.15,
+    },
+];
+
+pub fn recipe_for(kind: BuildableType) -> &'static BuildableRecipe {
+    BUILDABLE_RECIPES
+        .iter()
+        .find(|r| r.kind == kind)
+        .expect("recipe exists")
+}
+
+pub fn buildable_for_slot(slot: u8) -> Option<BuildableType> {
+    BUILDABLE_RECIPES.iter().find(|r| r.slot == slot).map(|r| r.kind)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameMode {
+    Title,
+    Playing,
+    Paused,
+    Victory,
+    Gameover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftPhase {
+    Prep,
+    Wave,
+    Victory,
+    Gameover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityKind {
+    Decor,
+    GeneratorMain,
+    Breaker,
+    Siren,
+    Vending,
+    Workbench,
+    LootCrate,
+    PickupMedkit,
+    PickupBattery,
+    PickupFuel,
+    PickupScrap,
+    Drum,
+    Extinguisher,
+    ChargerDock,
+    BuiltStructure,
+}
+
+/// Serialized for web/web_audio.js as `{"type": "metal_hit", "heavy": true}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SoundEvent {
+    Footstep { sprinting: bool },
+    Swing,
+    MetalHit { heavy: bool },
+    DrillPulse,
+    TurretZap,
+    Build,
+    Pickup,
+    Explosion,
+    BotDestroy,
+    Alarm,
+    PlayerHurt,
+    CryoBlast,
+    Click,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticleEventKind {
+    Sparks,
+    Explosion,
+    Cryo,
+    Build,
+    Hit,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParticleEvent {
+    pub pos: [f32; 3],
+    pub kind: ParticleEventKind,
+    pub color: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BeamEvent {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub color: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resources {
+    pub scrap: i32,
+    pub circuits: i32,
+    pub fuel_cans: i32,
+    pub batteries: i32,
+    pub medkits: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerState {
+    pub generated_kw: i32,
+    pub consumed_kw: i32,
+    pub fuel: f32,
+    pub max_fuel: f32,
+    pub breaker_tripped: bool,
+    pub grid_online: bool,
+    pub efficiency: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShiftState {
+    pub shift_number: u32,
+    pub max_shifts: u32,
+    pub phase: ShiftPhase,
+    pub phase_timer: f32,
+    pub enemies_remaining: usize,
+    pub enemies_to_spawn: usize,
+    pub beacon_charge: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedTarget {
+    pub entity_id: u32,
+    pub label: String,
+    pub prompt: String,
+    pub secondary_prompt: Option<String>,
+    pub simready_id: String,
+    pub material: String,
+    pub mass_kg: f32,
+    pub dimensions: [f32; 3],
+    pub hp: Option<i32>,
+    pub max_hp: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadarBlip {
+    pub x: f32,
+    pub z: f32,
+    #[serde(rename = "type")]
+    pub kind: String, // "enemy" | "heavy" | "turret" | "generator" | "dock" | "loot"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStats {
+    pub bots_destroyed: u32,
+    pub structures_built: u32,
+    pub items_salvaged: u32,
+    pub time_survived_sec: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToastMsg {
+    pub text: String,
+    pub kind: String, // "info" | "warn" | "good" | "danger"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudSnapshot {
+    pub mode: GameMode,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub flashlight_on: bool,
+    pub flashlight_battery: i32,
+    pub active_slot: u8,
+    pub resources: Resources,
+    pub power: PowerState,
+    pub shift: ShiftState,
+    pub zone_name: String,
+    pub scanned: Option<ScannedTarget>,
+    pub player_x: f32,
+    pub player_z: f32,
+    pub player_yaw: f32,
+    pub radar_blips: Vec<RadarBlip>,
+    pub siren_active_timer: f32,
+    pub stats: GameStats,
+    pub toast: Option<ToastMsg>,
+    pub fps: u32,
+    pub muted: bool,
+    pub damage_flash: bool,
+    pub heal_flash: bool,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderInstance {
+    pub asset: AssetKey,
+    pub pos: [f32; 3],
+    pub rot_y: f32,
+    pub target_height: f32,
+    pub tint: [f32; 4], // rgba multiplier; a < 1.0 or tint used for hit flash / hologram
+    pub emissive: [f32; 3],
+}
+
+#[derive(Debug, Clone)]
+pub struct PointLightDesc {
+    pub pos: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub radius: f32,
+    pub dir: [f32; 3],       // zero for omni point light, unit vec for spot light
+    pub spot_cos: f32,       // -1.0 for point light, cos(half_angle) for spot light
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildGhostDesc {
+    pub asset: AssetKey,
+    pub pos: [f32; 3],
+    pub rot_y: f32,
+    pub target_height: f32,
+    pub valid: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HpBarDesc {
+    pub pos: [f32; 3],
+    pub ratio: f32,
+    pub color: [f32; 3],
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderFrame {
+    pub camera_pos: [f32; 3],
+    pub camera_yaw: f32,
+    pub camera_pitch: f32,
+    pub is_title: bool,
+    pub title_look_at: [f32; 3],
+    pub screen_shake: f32,
+    pub active_slot: u8,
+    pub swing_progress: f32,
+    pub swing_is_drill: bool,
+    pub walk_bob_phase: f32,
+    pub walk_speed_norm: f32,
+    pub grid_online: bool,
+    pub power_efficiency: f32,
+    pub wave_active: bool,
+    pub siren_active: bool,
+    pub instances: Vec<RenderInstance>,
+    pub lights: Vec<PointLightDesc>,
+    pub ghost: Option<BuildGhostDesc>,
+    pub hp_bars: Vec<HpBarDesc>,
+    pub new_particles: Vec<ParticleEvent>,
+    pub new_beams: Vec<BeamEvent>,
+}

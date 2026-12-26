@@ -1,0 +1,501 @@
+{
+  "dataset": "nvidia/simready-assets",
+  "license": "CC-BY-4.0",
+  "count": 26,
+  "assets": {
+    "generator": {
+      "key": "generator",
+      "simreadyId": "appliance_powerGenerator_taiwanese_a01",
+      "label": "Diesel Power Generator",
+      "role": "machine",
+      "modelUrl": "/assets/models/generator.glb",
+      "thumbUrl": "/assets/thumbs/generator.png",
+      "dimensions": [
+        0.7021,
+        0.5565,
+        0.5395
+      ],
+      "massKg": 223.4,
+      "material": "steel",
+      "density": 7850.0,
+      "friction": 0.3,
+      "glbBytes": 1010332,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "fabricator": {
+      "key": "fabricator",
+      "simreadyId": "equipment_3d_printer_a01",
+      "label": "Auto-Fabricator 3D Printer",
+      "role": "machine",
+      "modelUrl": "/assets/models/fabricator.glb",
+      "thumbUrl": "/assets/thumbs/fabricator.png",
+      "dimensions": [
+        1.0249,
+        1.6522,
+        1.0
+      ],
+      "massKg": 144.8,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 849840,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "turret": {
+      "key": "turret",
+      "simreadyId": "equipment_airCompressor_a01",
+      "label": "Pressurized Arc Turret",
+      "role": "defense",
+      "modelUrl": "/assets/models/turret.glb",
+      "thumbUrl": "/assets/thumbs/turret.png",
+      "dimensions": [
+        1.6912,
+        1.1804,
+        0.5454
+      ],
+      "massKg": 93.1,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 666868,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "welder": {
+      "key": "welder",
+      "simreadyId": "powerTool_welding_station_a01",
+      "label": "Arc Welding Station",
+      "role": "machine",
+      "modelUrl": "/assets/models/welder.glb",
+      "thumbUrl": "/assets/thumbs/welder.png",
+      "dimensions": [
+        0.6194,
+        0.3365,
+        0.5399
+      ],
+      "massKg": 9.6,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 727740,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "conveyor": {
+      "key": "conveyor",
+      "simreadyId": "conveyor_belt_a02",
+      "label": "Industrial Conveyor Belt",
+      "role": "logistics",
+      "modelUrl": "/assets/models/conveyor.glb",
+      "thumbUrl": "/assets/thumbs/conveyor.png",
+      "dimensions": [
+        2.1007,
+        1.1663,
+        2.0714
+      ],
+      "massKg": 205.5,
+      "material": "aluminum",
+      "density": 2700.0,
+      "friction": 0.61,
+      "glbBytes": 865296,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "siren": {
+      "key": "siren",
+      "simreadyId": "equipment_alarm_siren_a01",
+      "label": "Lockdown Alarm Siren",
+      "role": "hazard",
+      "modelUrl": "/assets/models/siren.glb",
+      "thumbUrl": "/assets/thumbs/siren.png",
+      "dimensions": [
+        0.3775,
+        3.725,
+        0.7354
+      ],
+      "massKg": 1028.4,
+      "material": "steel",
+      "density": 7800.0,
+      "friction": 0.5,
+      "glbBytes": 344640,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "workbench": {
+      "key": "workbench",
+      "simreadyId": "furniture_workbench_modular_a01",
+      "label": "Modular Workbench",
+      "role": "machine",
+      "modelUrl": "/assets/models/workbench.glb",
+      "thumbUrl": "/assets/thumbs/workbench.png",
+      "dimensions": [
+        0.714,
+        2.0498,
+        1.4455
+      ],
+      "massKg": 2103.9,
+      "material": "steel",
+      "density": 7800.0,
+      "friction": 0.5,
+      "glbBytes": 470156,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "breaker": {
+      "key": "breaker",
+      "simreadyId": "warehouse_EF_electricPanel_a01",
+      "label": "Sector Breaker Panel",
+      "role": "machine",
+      "modelUrl": "/assets/models/breaker.glb",
+      "thumbUrl": "/assets/thumbs/breaker.png",
+      "dimensions": [
+        0.1544,
+        0.3471,
+        0.1914
+      ],
+      "massKg": 5.5,
+      "material": "steel",
+      "density": 8000.0,
+      "friction": 0.3,
+      "glbBytes": 478908,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "forklift": {
+      "key": "forklift",
+      "simreadyId": "vehicle_forklift_orange_a01",
+      "label": "Warehouse Forklift",
+      "role": "prop",
+      "modelUrl": "/assets/models/forklift.glb",
+      "thumbUrl": "/assets/thumbs/forklift.png",
+      "dimensions": [
+        0.8226,
+        1.9575,
+        1.8853
+      ],
+      "massKg": 1024.6,
+      "material": "clear_glass",
+      "density": 2500.0,
+      "friction": 0.4,
+      "glbBytes": 1082236,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "rack": {
+      "key": "rack",
+      "simreadyId": "rack_h3m_s01",
+      "label": "3m Warehouse Storage Rack",
+      "role": "prop",
+      "modelUrl": "/assets/models/rack.glb",
+      "thumbUrl": "/assets/thumbs/rack.png",
+      "dimensions": [
+        3.4855,
+        3.0,
+        1.1949
+      ],
+      "massKg": 2800.0,
+      "material": "steel",
+      "density": 8000.0,
+      "friction": 0.3,
+      "glbBytes": 574856,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "pallet": {
+      "key": "pallet",
+      "simreadyId": "pallet_rackable_blue_a01",
+      "label": "Heavy Rackable Pallet",
+      "role": "prop",
+      "modelUrl": "/assets/models/pallet.glb",
+      "thumbUrl": "/assets/thumbs/pallet.png",
+      "dimensions": [
+        1.22,
+        0.1478,
+        1.02
+      ],
+      "massKg": 15.7,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 499528,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "drum": {
+      "key": "drum",
+      "simreadyId": "drum_steel_a01",
+      "label": "Pressurized Fuel Drum",
+      "role": "hazard",
+      "modelUrl": "/assets/models/drum.glb",
+      "thumbUrl": "/assets/thumbs/drum.png",
+      "dimensions": [
+        0.6418,
+        0.8683,
+        0.6571
+      ],
+      "massKg": 197.7,
+      "material": "steel",
+      "density": 8000.0,
+      "friction": 0.3,
+      "glbBytes": 305520,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "box": {
+      "key": "box",
+      "simreadyId": "warehouse_cardboardBox_sealed_b01",
+      "label": "Cargo Parcel Box",
+      "role": "loot",
+      "modelUrl": "/assets/models/box.glb",
+      "thumbUrl": "/assets/thumbs/box.png",
+      "dimensions": [
+        0.4495,
+        0.399,
+        0.599
+      ],
+      "massKg": 2.8,
+      "material": "cardboard",
+      "density": 689.0,
+      "friction": 0.7,
+      "glbBytes": 492024,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "barricade": {
+      "key": "barricade",
+      "simreadyId": "barrier_fence_metal_a02",
+      "label": "Steel Safety Barricade",
+      "role": "defense",
+      "modelUrl": "/assets/models/barricade.glb",
+      "thumbUrl": "/assets/thumbs/barricade.png",
+      "dimensions": [
+        1.2298,
+        1.0718,
+        0.23
+      ],
+      "massKg": 301.5,
+      "material": "steel",
+      "density": 7800.0,
+      "friction": 0.5,
+      "glbBytes": 219196,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "floodlight": {
+      "key": "floodlight",
+      "simreadyId": "lighting_taskLight_tripodFlood_a01",
+      "label": "Tripod Floodlight",
+      "role": "defense",
+      "modelUrl": "/assets/models/floodlight.glb",
+      "thumbUrl": "/assets/thumbs/floodlight.png",
+      "dimensions": [
+        0.5626,
+        1.2385,
+        0.6826
+      ],
+      "massKg": 40.7,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 561844,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "scout_bot": {
+      "key": "scout_bot",
+      "simreadyId": "robotics_small_bot_a01",
+      "label": "Autonomous Scout Bot",
+      "role": "enemy",
+      "modelUrl": "/assets/models/scout_bot.glb",
+      "thumbUrl": "/assets/thumbs/scout_bot.png",
+      "dimensions": [
+        0.7495,
+        0.1949,
+        0.6882
+      ],
+      "massKg": 14.5,
+      "material": "rubber",
+      "density": 1200.0,
+      "friction": 0.8,
+      "glbBytes": 701544,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "sledge": {
+      "key": "sledge",
+      "simreadyId": "handTool_hammer_sledge_a01",
+      "label": "Sledgehammer",
+      "role": "tool",
+      "modelUrl": "/assets/models/sledge.glb",
+      "thumbUrl": "/assets/thumbs/sledge.png",
+      "dimensions": [
+        0.3945,
+        0.0452,
+        0.1381
+      ],
+      "massKg": 0.4,
+      "material": "rubber",
+      "density": 1200.0,
+      "friction": 0.8,
+      "glbBytes": 220704,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "drill": {
+      "key": "drill",
+      "simreadyId": "powerTool_drill_a01",
+      "label": "Cordless Power Drill",
+      "role": "tool",
+      "modelUrl": "/assets/models/drill.glb",
+      "thumbUrl": "/assets/thumbs/drill.png",
+      "dimensions": [
+        0.2251,
+        0.228,
+        0.0634
+      ],
+      "massKg": 0.5,
+      "material": "rubber",
+      "density": 1200.0,
+      "friction": 0.8,
+      "glbBytes": 503152,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "medkit": {
+      "key": "medkit",
+      "simreadyId": "safety_firstAidKit_box_plastic_a01",
+      "label": "First-Aid Kit",
+      "role": "pickup",
+      "modelUrl": "/assets/models/medkit.glb",
+      "thumbUrl": "/assets/thumbs/medkit.png",
+      "dimensions": [
+        0.2348,
+        0.2564,
+        0.4143
+      ],
+      "massKg": 2.1,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 275040,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "battery": {
+      "key": "battery",
+      "simreadyId": "electricalSystem_battery_a01",
+      "label": "12V Industrial Battery",
+      "role": "pickup",
+      "modelUrl": "/assets/models/battery.glb",
+      "thumbUrl": "/assets/thumbs/battery.png",
+      "dimensions": [
+        0.19,
+        0.1919,
+        0.26
+      ],
+      "massKg": 0.8,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 284704,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "fuel": {
+      "key": "fuel",
+      "simreadyId": "appliance_gasTank_painted_a01",
+      "label": "Propane Fuel Tank",
+      "role": "pickup",
+      "modelUrl": "/assets/models/fuel.glb",
+      "thumbUrl": "/assets/thumbs/fuel.png",
+      "dimensions": [
+        0.4901,
+        0.1602,
+        0.7534
+      ],
+      "massKg": 5.1,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 321948,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "extinguisher": {
+      "key": "extinguisher",
+      "simreadyId": "fireExtinguisher_abc_a03",
+      "label": "ABC Fire Extinguisher",
+      "role": "hazard",
+      "modelUrl": "/assets/models/extinguisher.glb",
+      "thumbUrl": "/assets/thumbs/extinguisher.png",
+      "dimensions": [
+        0.1441,
+        0.5448,
+        0.192
+      ],
+      "massKg": 5.1,
+      "material": "clear_glass",
+      "density": 2500.0,
+      "friction": 0.4,
+      "glbBytes": 346152,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "vending": {
+      "key": "vending",
+      "simreadyId": "machine_coffee_vending_a01",
+      "label": "Breakroom Coffee Dispenser",
+      "role": "machine",
+      "modelUrl": "/assets/models/vending.glb",
+      "thumbUrl": "/assets/thumbs/vending.png",
+      "dimensions": [
+        0.7889,
+        1.83,
+        0.811
+      ],
+      "massKg": 100.1,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 599152,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "crate": {
+      "key": "crate",
+      "simreadyId": "crate_blue_a01",
+      "label": "Supply Crate",
+      "role": "loot",
+      "modelUrl": "/assets/models/crate.glb",
+      "thumbUrl": "/assets/thumbs/crate.png",
+      "dimensions": [
+        0.6051,
+        0.2532,
+        0.4051
+      ],
+      "massKg": 5.3,
+      "material": "plastic",
+      "density": 950.0,
+      "friction": 0.4,
+      "glbBytes": 696204,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "charger": {
+      "key": "charger",
+      "simreadyId": "equipment_robot_charger_a01",
+      "label": "Robotics Charging Dock",
+      "role": "enemy_dock",
+      "modelUrl": "/assets/models/charger.glb",
+      "thumbUrl": "/assets/thumbs/charger.png",
+      "dimensions": [
+        1.975,
+        1.62,
+        5.9045
+      ],
+      "massKg": 2800.0,
+      "material": "clear_glass",
+      "density": 2500.0,
+      "friction": 0.4,
+      "glbBytes": 1693532,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    },
+    "heavy_bot": {
+      "key": "heavy_bot",
+      "simreadyId": "equipment_robot_trolley_a01",
+      "label": "Heavy Loader Bot",
+      "role": "enemy",
+      "modelUrl": "/assets/models/heavy_bot.glb",
+      "thumbUrl": "/assets/thumbs/heavy_bot.png",
+      "dimensions": [
+        1.682,
+        2.3605,
+        1.5056
+      ],
+      "massKg": 2800.0,
+      "material": "steel",
+      "density": 7800.0,
+      "friction": 0.5,
+      "glbBytes": 1230508,
+      "license": "CC-BY-4.0 (NVIDIA SimReady Assets)"
+    }
+  }
+}

@@ -1,0 +1,342 @@
+'use strict';
+(() => {
+  const $ = (id) => document.getElementById(id);
+  // The host is either the native webview (wry) or the page running the WebAssembly build.
+  const post = (msg) => {
+    if (window.ipc) window.ipc.postMessage(JSON.stringify(msg));
+    else if (window.__WEB_IPC__) window.__WEB_IPC__(msg);
+  };
+
+  // ---- DOM helpers: only touch the page when a value actually changes ----
+
+  const cache = new Map();
+  const changed = (key, value) => {
+    if (cache.get(key) === value) return false;
+    cache.set(key, value);
+    return true;
+  };
+  const text = (id, value) => {
+    if (changed(id, String(value))) $(id).textContent = value;
+  };
+  const toggle = (id, cls, on) => {
+    if (changed(`${id}.${cls}`, Boolean(on))) $(id).classList.toggle(cls, Boolean(on));
+  };
+  const variant = (id, cls, options) => options.forEach((o) => toggle(id, o, o === cls));
+  const fill = (id, ratio) => {
+    const r = Math.max(0, Math.min(1, ratio || 0)).toFixed(3);
+    if (changed(id, r)) $(id).style.transform = `scaleX(${r})`;
+  };
+  const el = (parent, tag, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
+  const clock = (sec) => {
+    const s = Math.max(0, Math.ceil(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+
+  // ---- Generated widgets ----
+
+  const METERS = [
+    ['hp', 'HEALTH', '--red'],
+    ['stamina', 'STAMINA', '--green'],
+    ['fuel', 'GEN FUEL', '--amber'],
+    ['light', 'LIGHT [F]', '--cyan'],
+  ];
+  for (const [key, label, color] of METERS) {
+    const row = el($('meters'), 'div', { id: `m-${key}`, className: 'meter' });
+    row.style.setProperty('--c', `var(${color})`);
+    el(row, 'span', { id: `m-${key}-label`, textContent: label });
+    el(el(row, 'div', { className: 'bar' }), 'i', { id: `m-${key}-fill` });
+    el(row, 'b', { id: `m-${key}-value`, className: 'mono' });
+  }
+  const meter = (key, value, max, lowAt = 0.25) => {
+    fill(`m-${key}-fill`, value / max);
+    text(`m-${key}-value`, Math.round(value));
+    toggle(`m-${key}`, 'low', value / max <= lowAt);
+  };
+
+  const COUNTERS = [
+    ['scrap', 'SCRAP'],
+    ['circuits', 'CIRCUIT'],
+    ['fuelCans', 'FUEL'],
+    ['batteries', 'BATT'],
+    ['medkits', 'MED [Q]'],
+  ];
+  for (const [key, label] of COUNTERS) {
+    const cell = el($('counters'), 'div', {});
+    el(cell, 'b', { id: `c-${key}`, textContent: '0' });
+    el(cell, 'span', { textContent: label });
+  }
+
+  // Build costs are injected by the Rust host from BUILDABLE_RECIPES.
+  const SLOTS = [
+    { slot: 1, name: 'SLEDGE', scrap: 0, circuits: 0, kw: 0 },
+    { slot: 2, name: 'DRILL', scrap: 0, circuits: 0, kw: 0 },
+    ...(window.__RECIPES__ || []),
+  ];
+  for (const s of SLOTS) {
+    const button = el($('hotbar'), 'button', { id: `slot-${s.slot}`, className: 'panel slot', tabIndex: -1 });
+    button.dataset.slot = s.slot;
+    el(button, 'kbd', { textContent: `[${s.slot}]` });
+    el(button, 'b', { textContent: s.name });
+    const tool = s.slot <= 2;
+    el(button, 'span', { className: 'cost', textContent: tool ? 'TOOL' : `${s.scrap}S ${s.circuits}C` });
+    el(button, 'span', {
+      className: s.kw > 0 ? 'gain' : s.kw < 0 ? 'draw' : '',
+      textContent: s.kw ? `${s.kw > 0 ? '+' : '\u2212'}${Math.abs(s.kw)} kW` : tool ? 'MELEE' : '0 kW',
+    });
+  }
+
+  // ---- Radar: player centred, heading up. Yaw 0 faces -Z and positive yaw turns left. ----
+
+  const RADAR = { size: 140, radius: 66, range: 24, wall: 32 };
+  const BLIPS = {
+    enemy: ['#ef4444', 2.5],
+    heavy: ['#ef4444', 4.5],
+    turret: ['#38bdf8', 3],
+    generator: ['#4ade80', 3.5],
+    dock: ['#fb923c', 3],
+    loot: ['#a3a08f', 1.5],
+  };
+  const canvas = $('radar');
+  const ctx = canvas.getContext('2d');
+
+  function drawRadar(s) {
+    const { size, radius, range, wall } = RADAR;
+    const px = Math.round(size * (window.devicePixelRatio || 1));
+    if (canvas.width !== px) canvas.width = canvas.height = px;
+    ctx.setTransform(px / size, 0, 0, px / size, px / 2, px / 2);
+    ctx.clearRect(-size / 2, -size / 2, size, size);
+
+    const sin = Math.sin(s.playerYaw);
+    const cos = Math.cos(s.playerYaw);
+    const scale = radius / range;
+    // World offset to canvas: x along the player's right, y against the player's forward.
+    const project = (dx, dz) => [(dx * cos - dz * sin) * scale, (dx * sin + dz * cos) * scale];
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+    ctx.fill();
+    ctx.clip();
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+    ctx.beginPath();
+    for (const r of [radius / 3, (radius * 2) / 3]) {
+      ctx.moveTo(r, 0);
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+    }
+    ctx.moveTo(-radius, 0);
+    ctx.lineTo(radius, 0);
+    ctx.moveTo(0, -radius);
+    ctx.lineTo(0, radius);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+    ctx.beginPath();
+    for (const [x, z] of [[-wall, -wall], [wall, -wall], [wall, wall], [-wall, wall]]) {
+      ctx.lineTo(...project(x - s.playerX, z - s.playerZ));
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    const angle = (performance.now() / 1000) * 2.2;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(angle) * radius, Math.sin(angle) * radius);
+    ctx.stroke();
+    ctx.restore();
+
+    for (const blip of s.radarBlips) {
+      const [color, r] = BLIPS[blip.type] || BLIPS.loot;
+      let [x, y] = project(blip.x - s.playerX, blip.z - s.playerZ);
+      const dist = Math.hypot(x, y);
+      if (dist > radius - 3) {
+        if (blip.type === 'loot') continue;
+        x *= (radius - 3) / dist; // hold important contacts on the rim
+        y *= (radius - 3) / dist;
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const [nx, ny] = project(0, -range);
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = 'bold 10px Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', nx * 0.9, ny * 0.9);
+
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(4, 5);
+    ctx.lineTo(0, 2);
+    ctx.lineTo(-4, 5);
+    ctx.fill();
+  }
+
+  // ---- Snapshot rendering ----
+
+  const MODALS = {
+    paused: ['SHIFT PAUSED', 'The factory floor is holding.'],
+    victory: ['EXTRACTED', 'You made it out of Assembly Plant #9.'],
+    gameover: ['SHIFT TERMINATED', 'The machines own the floor now.'],
+  };
+  let mode = 'title';
+
+  function setMode(next) {
+    if (next === mode) return;
+    mode = next;
+    document.body.dataset.mode = mode;
+    // A focused, hidden button must not react to Space or Enter.
+    if (document.activeElement) document.activeElement.blur();
+    if (MODALS[mode]) {
+      text('modal-title', MODALS[mode][0]);
+      text('modal-text', MODALS[mode][1]);
+      $('resume').hidden = mode !== 'paused';
+      $('restart').classList.toggle('primary', mode !== 'paused');
+      text('restart', mode === 'paused' ? 'RESTART' : '[ENTER] RESTART');
+    }
+  }
+
+  function updatePhase({ shift, zoneName, sirenActiveTimer }) {
+    const wave = shift.phase === 'wave';
+    text('shift-label', `SHIFT ${shift.shiftNumber}/${shift.maxShifts}`);
+    // The same clock counts down to a lockdown and up during one.
+    text('phase-clock', wave ? 'ELAPSED' : 'PREP');
+    text('phase-timer', clock(shift.phaseTimer));
+    const hostiles = shift.enemiesRemaining + shift.enemiesToSpawn;
+    const siren = sirenActiveTimer > 0 ? ` \u2022 SIREN ${Math.ceil(sirenActiveTimer)}s` : '';
+    text('phase-label', (wave ? `LOCKDOWN \u2022 ${hostiles} BOTS` : 'LOCKDOWN INCOMING') + siren);
+    toggle('phase', 'wave', wave);
+    text('zone', zoneName);
+  }
+
+  function updatePower({ power, shift }) {
+    text('beacon-value', `${shift.beaconCharge.toFixed(1)}%`);
+    fill('beacon-fill', shift.beaconCharge / 100);
+    const overload = power.consumedKw > power.generatedKw;
+    const [state, cls] = power.breakerTripped
+      ? ['BREAKER TRIPPED', 'danger']
+      : !power.gridOnline
+        ? ['GRID OFFLINE', 'danger']
+        : overload
+          ? ['GRID OVERLOAD', 'warn']
+          : ['GRID ONLINE', ''];
+    text('grid-state', state);
+    text('grid-kw', `${power.consumedKw} / ${power.generatedKw} kW`);
+    variant('grid-pill', cls, ['warn', 'danger']);
+  }
+
+  function updateScanner(t) {
+    toggle('scanner', 'on', t);
+    text('prompt-main', t ? t.prompt : '');
+    text('prompt-alt', (t && t.secondaryPrompt) || '');
+    if (!t) return;
+    text('scan-entity', `#${t.entityId}`);
+    text('scan-label', t.label);
+    text('scan-id', t.simreadyId);
+    text('scan-material', t.material);
+    text('scan-mass', `${t.massKg.toFixed(t.massKg < 10 ? 2 : 1)} kg`);
+    text('scan-dims', `${t.dimensions.map((d) => d.toFixed(2)).join(' \u00d7 ')} m`);
+    const hasHp = t.hp != null && t.maxHp > 0;
+    if (changed('scan-hp.hidden', !hasHp)) $('scan-hp').hidden = !hasHp;
+    if (hasHp) {
+      text('scan-hp-value', `${t.hp} / ${t.maxHp}`);
+      fill('scan-hp-fill', t.hp / t.maxHp);
+      toggle('scan-hp', 'low', t.hp / t.maxHp < 0.35);
+    }
+  }
+
+  function updateStats({ stats, shift }) {
+    text('stat-shift', `${shift.shiftNumber} / ${shift.maxShifts}`);
+    text('stat-time', clock(stats.timeSurvivedSec));
+    text('stat-bots', stats.botsDestroyed);
+    text('stat-built', stats.structuresBuilt);
+    text('stat-salvaged', stats.itemsSalvaged);
+  }
+
+  // `cursorCaptured` is false when the host could not lock the cursor and left it visible.
+  window.__HUD_UPDATE__ = (s, cursorCaptured = true) => {
+    setMode(s.mode);
+    if (changed('cursor', cursorCaptured)) document.body.classList.toggle('cursor-free', !cursorCaptured);
+    const backend = s.backend.split('\u00b7')[0].trim().toUpperCase(); // drop the GPU name
+    text('perf', `${s.fps} FPS \u2022 ${backend.includes('WEBGPU') ? backend : `WEBGPU ${backend}`}`);
+    text('mute', s.muted ? '[M] MUTED' : '[M] SOUND ON');
+    toggle('mute', 'off', s.muted);
+    toggle('flash', 'damage', s.damageFlash);
+    toggle('flash', 'heal', s.healFlash && !s.damageFlash);
+    if (mode === 'title') return;
+
+    updatePhase(s);
+    updatePower(s);
+    updateScanner(s.scanned);
+    updateStats(s);
+
+    toggle('toast', 'on', s.toast);
+    if (s.toast) {
+      text('toast', s.toast.text);
+      variant('toast', s.toast.kind, ['warn', 'good', 'danger']);
+    }
+
+    meter('hp', s.hp, s.maxHp, 0.3);
+    meter('stamina', s.stamina, s.maxStamina, 0.15);
+    meter('fuel', s.power.fuel, s.power.maxFuel);
+    meter('light', s.flashlightBattery, 100, 0.15);
+    text('m-light-label', s.flashlightOn ? 'LIGHT [F]' : 'LIGHT OFF');
+    toggle('m-light', 'off', !s.flashlightOn);
+    for (const [key] of COUNTERS) text(`c-${key}`, s.resources[key]);
+
+    for (const { slot, scrap, circuits } of SLOTS) {
+      toggle(`slot-${slot}`, 'active', slot === s.activeSlot);
+      toggle(`slot-${slot}`, 'poor', s.resources.scrap < scrap || s.resources.circuits < circuits);
+    }
+    drawRadar(s);
+  };
+
+  // ---- UI actions ----
+
+  document.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.dataset.slot) post({ type: 'slot', slot: Number(button.dataset.slot) });
+    else post({ type: button.dataset.action });
+  });
+
+  // ---- Input bridge: WKWebView may own focus, so the host needs its events ----
+
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey && !e.code.startsWith('Meta')) return; // leave system shortcuts alone
+    if (mode === 'playing') e.preventDefault(); // also stops WebKit re-sending the key to the host view
+    // Outside play only the menu keys matter; Enter on a focused button already clicks it.
+    const menuKey = e.code === 'Escape' || e.code === 'KeyM' || (e.code === 'Enter' && !e.target.closest('button'));
+    if (!e.repeat && (mode === 'playing' || menuKey)) {
+      e.preventDefault();
+      post({ type: 'keydown', code: e.code });
+    }
+  });
+  // Releases are always sent so a key can never stick across a mode change.
+  window.addEventListener('keyup', (e) => post({ type: 'keyup', code: e.code }));
+
+  window.addEventListener('mousedown', (e) => {
+    if (mode !== 'playing' || e.target.closest('button')) return;
+    e.preventDefault();
+    post({ type: 'mousedown', button: e.button });
+  });
+  window.addEventListener('mouseup', (e) => post({ type: 'mouseup', button: e.button }));
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      if (mode === 'playing') post({ type: 'wheel', deltaY: e.deltaY });
+    },
+    { passive: false },
+  );
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  post({ type: 'ready' });
+})();

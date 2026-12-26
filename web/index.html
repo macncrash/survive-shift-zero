@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SURVIVE // SHIFT ZERO</title>
+<link rel="stylesheet" href="hud.css">
+</head>
+<body data-mode="title">
+  <div id="flash"></div>
+  <div id="scanlines"></div>
+
+  <main id="hud">
+    <section id="top-left">
+      <div class="panel" id="phase">
+        <div class="row"><b id="shift-label"></b><span class="mono"><span id="phase-clock"></span> <span id="phase-timer"></span></span></div>
+        <div id="phase-label"></div>
+        <div id="zone" class="mono"></div>
+      </div>
+      <div class="panel" id="radar-panel"><canvas id="radar"></canvas></div>
+    </section>
+
+    <section id="top-center">
+      <div class="panel" id="beacon">
+        <div class="row"><span>EXTRACTION BEACON</span><b id="beacon-value" class="mono"></b></div>
+        <div class="bar"><i id="beacon-fill"></i></div>
+      </div>
+      <div class="panel mono" id="grid-pill"><span id="grid-state"></span><b id="grid-kw"></b></div>
+      <div class="panel" id="toast" role="status"></div>
+    </section>
+
+    <section class="panel" id="scanner">
+      <div class="row dim"><span>SIMREADY TELEMETRY</span><span class="mono" id="scan-entity"></span></div>
+      <h2 id="scan-label"></h2>
+      <div id="scan-id" class="mono"></div>
+      <dl class="mono">
+        <dt>MATERIAL</dt><dd id="scan-material"></dd>
+        <dt>MASS</dt><dd id="scan-mass"></dd>
+        <dt>W &times; H &times; D</dt><dd id="scan-dims"></dd>
+      </dl>
+      <div id="scan-hp">
+        <div class="row mono"><span class="dim">INTEGRITY</span><span id="scan-hp-value"></span></div>
+        <div class="bar"><i id="scan-hp-fill"></i></div>
+      </div>
+    </section>
+
+    <div id="crosshair"></div>
+    <div id="prompt"><span id="prompt-main"></span><span id="prompt-alt"></span></div>
+
+    <section class="panel" id="vitals">
+      <div id="meters"></div>
+      <div id="counters" class="mono"></div>
+    </section>
+
+    <nav id="hotbar"></nav>
+  </main>
+
+  <main id="title">
+    <div id="hero">
+      <div class="badge mono">RUST + WEBGPU &bull; 26 NVIDIA SIMREADY ASSETS (CC-BY-4.0)</div>
+      <h1>SURVIVE<small>// SHIFT ZERO</small></h1>
+      <p>Assembly Plant #9 has gone dark and its machines have turned. Keep the generator fed, fortify the floor, and charge the extraction beacon before the last shift ends.</p>
+      <button class="primary" data-action="play">ENTER FACTORY FLOOR</button>
+      <dl id="controls" class="mono">
+        <dt>WASD</dt><dd>Move</dd>            <dt>LMB</dt><dd>Strike / place</dd>
+        <dt>SHIFT</dt><dd>Sprint</dd>         <dt>RMB</dt><dd>Rotate / recycle</dd>
+        <dt>SPACE</dt><dd>Jump</dd>           <dt>R</dt><dd>Rotate hologram</dd>
+        <dt>E</dt><dd>Interact</dd>           <dt>1&ndash;8</dt><dd>Tools &amp; machines</dd>
+        <dt>F</dt><dd>Flashlight</dd>         <dt>Q</dt><dd>Use medkit</dd>
+        <dt>M</dt><dd>Mute</dd>               <dt>ESC</dt><dd>Pause</dd>
+      </dl>
+    </div>
+  </main>
+
+  <main id="modal">
+    <div class="panel" id="dialog" role="dialog" aria-labelledby="modal-title">
+      <h2 id="modal-title"></h2>
+      <p id="modal-text"></p>
+      <dl class="mono">
+        <dt>SHIFT REACHED</dt><dd id="stat-shift"></dd>
+        <dt>TIME SURVIVED</dt><dd id="stat-time"></dd>
+        <dt>BOTS DESTROYED</dt><dd id="stat-bots"></dd>
+        <dt>STRUCTURES BUILT</dt><dd id="stat-built"></dd>
+        <dt>ITEMS SALVAGED</dt><dd id="stat-salvaged"></dd>
+      </dl>
+      <div id="modal-actions">
+        <button class="primary" id="resume" data-action="resume">RESUME SHIFT</button>
+        <button id="restart" data-action="restart">RESTART</button>
+      </div>
+    </div>
+  </main>
+
+  <div id="system">
+    <span class="panel mono" id="perf">-- FPS</span>
+    <button class="panel mono" id="mute" data-action="mute" aria-label="Toggle audio">[M] SOUND ON</button>
+  </div>
+
+  <script src="hud.js"></script>
+</body>
+</html>

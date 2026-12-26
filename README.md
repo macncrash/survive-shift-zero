@@ -1,0 +1,122 @@
+# SURVIVE // SHIFT ZERO
+
+> **Automate. Power the grid. Outlast the rogue floor.**
+
+A first-person 3D **factory survival** game written in **pure Rust + WebGPU (`wgpu`)** with a **Captured Web UI (`wry` on desktop / native DOM on WebAssembly)**, powered by **26 simulation-ready 3D industrial assets** from the [NVIDIA SimReady Assets](https://huggingface.co/datasets/nvidia/simready-assets) dataset (`CC-BY-4.0`).
+
+**Zero Node.js. Zero npm. Zero Vite. Zero JavaScript bundler.**
+
+[![CI & GitHub Pages](https://github.com/macncrash/survive-shift-zero/actions/workflows/ci-and-deploy.yml/badge.svg)](https://github.com/macncrash/survive-shift-zero/actions/workflows/ci-and-deploy.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
+[![Assets: CC-BY-4.0](https://img.shields.io/badge/NVIDIA%20SimReady-CC--BY--4.0-76b900.svg)](https://huggingface.co/datasets/nvidia/simready-assets)
+
+---
+
+### Play Online (Rust WebAssembly + Browser WebGPU)
+
+**[Play Live on GitHub Pages → https://macncrash.github.io/survive-shift-zero/](https://macncrash.github.io/survive-shift-zero/)**
+*(Requires a WebGPU-capable browser such as Chrome 113+, Edge 113+, or Safari 26+. Automatically built & deployed from Rust via GitHub Actions on every push to `main`.)*
+
+### 40-Second Gameplay Demo
+
+Watch [`media/survive_demo.mp4`](media/survive_demo.mp4) (1280×720 @ 30fps, rendered natively on Apple Metal WebGPU with procedural Rust audio).
+
+| Central Fabrication Hub & Live Telemetry | Automated Arc Turret vs. Rogue Bots | Grid Blackout & Flashlight Rescue |
+| :---: | :---: | :---: |
+| ![Central Fabrication Hub](media/screenshot_hub.png) | ![Arc Turret Combat](media/screenshot_combat.png) | ![Grid Blackout](media/screenshot_blackout.png) |
+
+---
+
+## Gameplay Overview
+
+You are the last night-shift engineer trapped inside **Automated Assembly Plant #9** after a grid cascade turns the facility's autonomous robots hostile.
+
+1. **Inspect & Scavenge**: Aim at any machine, crate, pickup, or robot for live **NVIDIA SimReady Telemetry** (`simreadyId`, physical material, estimated mass in kg, and dimensions). Smash or open Supply Crates (`E` / `LMB`) for Scrap, Circuits, Fuel Tanks, 12V Batteries, and First-Aid Kits.
+2. **Explore 6 Factory Zones**: Central Fabrication Hub, North Racking Aisles, West Loading Dock (Orange Forklift), East Robotics Bay (sabotageable Charging Docks), South Breakroom (Coffee Dispenser & Alarm Siren), and Conveyor Corridor.
+3. **Build Automated Factory Defenses (`3`–`8`, `R` rotate, `LMB` place)**:
+   - `[3]` **Steel Barricade** — blocks rogue bots; repairable with the Power Drill
+   - `[4]` **Tripod Floodlight** (`-6 kW`) — lights up blackout aisles and blinds/slows bots by 45%
+   - `[5]` **Conveyor Belt** (`-4 kW`) — automatically hauls cargo parcels to harvest Scrap & Circuits
+   - `[6]` **Auto-Fabricator** (`-12 kW`) — 3D-prints Medkits, 12V Batteries, and Scrap on a timer
+   - `[7]` **Pressurized Arc Turret** (`-14 kW`) — locks onto bots within 18 m with high-voltage arcs
+   - `[8]` **Aux Diesel Generator** (`+40 kW`) — expands grid capacity and accelerates the Extraction Beacon
+4. **Survive 5 Lockdown Shifts or Charge Extraction to 100%**: Keep the Main Diesel Generator fueled (`E`), reset tripped Sector Breakers during blackouts, trigger chain-detonating Fuel Drums and cryo-CO2 Fire Extinguishers, sound the Decoy Alarm Siren, and sabotage Robotics Charging Docks.
+
+---
+
+## Controls
+
+| Input | Action |
+|---|---|
+| `WASD` / `Shift` / `Space` | Move / Sprint / Jump |
+| `Mouse` | Look (cursor locked while playing) |
+| `LMB` | Swing Sledgehammer (`1`) / Hold Power Drill (`2`) / Place Machine (`3`–`8`) |
+| `R` / `RMB` | Rotate Build Hologram 90° / Recycle Machine (when holding tool) |
+| `E` | Interact (Refuel, Scavenge, Breaker, Siren, Espresso, Toggle Machine Power) |
+| `F` | Toggle Tactical Flashlight |
+| `Q` | Use First-Aid Kit |
+| `1`–`8` / `Scroll` | Switch Tools & Buildables |
+| `M` | Toggle Audio Mute |
+| `ESC` | Pause / Release Cursor |
+
+---
+
+## Architecture
+
+- **Native Desktop (`cargo run --release`)**: `winit 0.30` + `wgpu 24` (Metal / Vulkan / DX12) + transparent `wry 0.50` Captured Web UI overlay (embedded via `include_str!`) + `cpal 0.15` real-time procedural DSP audio synthesizer.
+- **Browser WebGPU (`scripts/build_web.sh`)**: Exact same Rust `GameSim` + `wgpu 24` PBR renderer compiled to `wasm32-unknown-unknown` via `wasm-bindgen`, running natively on browser WebGPU (`navigator.gpu`) with the exact same `web/hud.css` / `web/hud.js` HUD and WebAudio synthesizer.
+- **Rendering (`src/render/`)**: 4× MSAA, WGSL metallic-roughness PBR with normal mapping (`pbr.wgsl`), up to 24 dynamic point & spot lights, blackout emissive dimming, contact shadows, first-person SimReady viewmodels, wireframe build holograms, GPU particles, and electric arc beams (`fx.wgsl`).
+- **Asset Pipeline (`scripts/ingest_simready.py`)**: Downloads curated USD assets from `nvidia/simready-assets` and converts them via Blender into normalized, decimated PBR `.glb` models + physics metadata in `assets/manifest.json`.
+
+---
+
+## Building & Running Locally
+
+### Native Desktop (macOS / Linux / Windows)
+
+```bash
+cargo run --release
+```
+
+### Run Unit Tests
+
+```bash
+cargo test
+```
+
+### Headless GPU Capture & Demo Recording
+
+```bash
+# Capture 5 staged verification PNGs + JSON report
+cargo run --release -- --capture-test /tmp/survive_captures
+
+# Record 40s raw WebGPU video + procedural WAV audio + HUD telemetry
+cargo run --release -- --record-demo /tmp/survive_demo
+```
+
+### Build Browser WebAssembly (WebGPU) Bundle Locally
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+bash scripts/build_web.sh
+python3 -m http.server 8080 --directory dist_web
+```
+
+Then open `http://127.0.0.1:8080` in a WebGPU-enabled browser.
+
+---
+
+## Credits & Attribution
+
+- **Project & Code**: Copyright © 2026 **macncrash** — released under the [MIT License](LICENSE).
+- **3D Industrial Assets**: 26 simulation-ready 3D models, PBR textures, and physical metadata sourced from **NVIDIA SimReady Assets** ([`nvidia/simready-assets`](https://huggingface.co/datasets/nvidia/simready-assets) on Hugging Face), licensed under **[CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)**.
+- **Inspiration**: Inspired by [@monomyth](https://x.com/monomyth/status/2136715311802184094) ("I hope someone is building a factory survival game") and the open-source NVIDIA SimReady release.
+- **Core Rust Ecosystem**: [`wgpu`](https://wgpu.rs/), [`winit`](https://github.com/rust-windowing/winit), [`wry`](https://github.com/tauri-apps/wry), [`gltf`](https://github.com/gltf-rs/gltf), [`glam`](https://github.com/bitshifter/glam-rs), [`cpal`](https://github.com/RustAudio/cpal), and [`wasm-bindgen`](https://github.com/rustwasm/wasm-bindgen).
+
+---
+
+## License
+
+Code in this repository is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
+Third-party 3D assets under `assets/` remain under **CC-BY-4.0 (NVIDIA SimReady Assets)**.

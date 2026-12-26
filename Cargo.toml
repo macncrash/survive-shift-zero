@@ -1,0 +1,47 @@
+[package]
+name = "survive"
+version = "0.2.0"
+edition = "2021"
+description = "SURVIVE // SHIFT ZERO — Pure Rust WebGPU (wgpu) + Captured Web UI Factory Survival Game using NVIDIA SimReady 3D Assets"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "survive"
+path = "src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive"] }
+glam = { version = "0.29", features = ["bytemuck"] }
+gltf = "1.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+log = "0.4"
+rand = "0.8"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = "24.0"
+winit = "0.30"
+wry = { version = "0.50", features = ["transparent"] }
+raw-window-handle = "0.6"
+pollster = "0.4"
+cpal = "0.15"
+env_logger = "0.11"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "24.0", default-features = false, features = ["webgpu", "wgsl"] }
+# The wasm-bindgen CLI only accepts modules built with exactly its own version.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "console"] }
+console_error_panic_hook = "0.1"
+getrandom = { version = "0.2", features = ["js"] } # entropy for `rand`
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
