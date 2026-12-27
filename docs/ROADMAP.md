@@ -11,12 +11,13 @@ Goal: evolve **SURVIVE // SHIFT ZERO** from a live playable Rust + WebGPU factor
 - Deterministic Shift Score calculation & persistent Top-10 High Score leaderboard (`~/.local/share/survive/scores.json` on native, `localStorage` on WebGPU browser) with `NEW HIGH SCORE` callouts.
 
 ### Beta 0.4 — New Threats, Factory Hazards & Combat Depth
-- **3 New Rogue Bot Archetypes** using additional NVIDIA SimReady robotics/equipment assets:
+- **3 New Rogue Bot Archetypes** built from the existing SimReady assets plus procedural parts *(done)*:
   - *EMP Disruptor Drone*: hovers at eye level, drains nearby turrets & flickers player flashlight.
   - *Arc Welder Stalker*: flanks through racking aisles and melts barricades fast unless stunned with cryo-CO2.
   - *Swarm Micro-Rover*: fast pack hunters that rush the generator during blackouts.
-- **Dynamic Facility Events**: Coolant Pipe Rupture (slippery floor + cryo hazard), Grid Surge (temporary overdrive or breaker fire), Supply Air-Drop crates in random sectors.
-- **DualSense Adaptive/Haptic Profiles & Aim Assist**: subtle aim magnetism for controller users on rogue bots & small pickups.
+- **Dynamic Facility Events** *(done)*: Coolant Pipe Rupture (slippery floor + cryo hazard), Grid Surge (temporary overdrive or breaker fire).
+- **Supply Air-Drop** crates in random sectors *(remaining)*.
+- **DualSense Adaptive/Haptic Profiles & Aim Assist**: subtle aim magnetism for controller users on rogue bots & small pickups *(remaining)*.
 
 ### Beta 0.5 — Multi-Sector Escape Progression (3 Levels)
 - **Sector 9 — Assembly Floor** (classic 64×64 warehouse, 5 shifts, Extraction Beacon).

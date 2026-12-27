@@ -1,6 +1,6 @@
 [package]
 name = "survive"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "SURVIVE // SHIFT ZERO — Pure Rust WebGPU (wgpu) + Captured Web UI Factory Survival Game using NVIDIA SimReady 3D Assets"
 
