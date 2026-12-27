@@ -11,6 +11,24 @@ const HUB_HALF: f32 = 6.0;
 const HAZARD_WIDTH: f32 = 0.55;
 const BAY_SPACING: f32 = 8.0;
 
+/// Flat unit-radius disc facing up, with a slightly uneven rim so it reads as a spill.
+pub fn unit_disc() -> (Vec<Vertex>, Vec<u32>) {
+    const RIM: u32 = 48;
+    let vertex = |x: f32, z: f32| Vertex {
+        pos: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [x * 0.5 + 0.5, z * 0.5 + 0.5],
+    };
+    let mut vertices = vec![vertex(0.0, 0.0)];
+    vertices.extend((0..RIM).map(|i| {
+        let a = i as f32 / RIM as f32 * std::f32::consts::TAU;
+        let r = 0.96 + 0.025 * (a * 5.0).sin() + 0.015 * (a * 9.0 + 1.0).sin();
+        vertex(a.cos() * r, a.sin() * r)
+    }));
+    let indices = (0..RIM).flat_map(|i| [0, 1 + (i + 1) % RIM, 1 + i]).collect();
+    (vertices, indices)
+}
+
 #[derive(Default)]
 struct MeshBuilder {
     vertices: Vec<Vertex>,

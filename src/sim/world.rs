@@ -26,6 +26,8 @@ pub struct Built {
     pub timer: f32,
     /// Completed production cycles.
     pub cycles: u32,
+    /// Turret capacitor in 0..=1; EMP drones drain it.
+    pub charge: f32,
 }
 
 #[derive(Debug, Clone)]

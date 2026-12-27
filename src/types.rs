@@ -270,6 +270,19 @@ pub enum EntityKind {
     BuiltStructure,
 }
 
+/// Rogue bot archetypes. Their numbers live in `sim::enemies`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BotKind {
+    Scout,
+    Heavy,
+    /// Hovers at eye level, drains turrets and jams the flashlight.
+    EmpDrone,
+    /// Flanks through the racking aisles and melts barricades.
+    ArcStalker,
+    /// Hunts in packs and rushes the generator during blackouts.
+    MicroRover,
+}
+
 /// Serialized for web/web_audio.js as `{"type": "metal_hit", "heavy": true}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -287,6 +300,10 @@ pub enum SoundEvent {
     PlayerHurt,
     CryoBlast,
     Click,
+    EmpPulse,
+    ArcWeld,
+    PipeBurst,
+    GridSurge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +313,9 @@ pub enum ParticleEventKind {
     Cryo,
     Build,
     Hit,
+    /// One small puff; continuous sources emit many.
+    Steam,
+    Fire,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -367,13 +387,30 @@ pub struct RadarBlip {
     pub x: f32,
     pub z: f32,
     #[serde(rename = "type")]
-    pub kind: String, // "enemy" | "heavy" | "turret" | "generator" | "dock" | "loot"
+    /// "enemy" | "heavy" | "drone" | "stalker" | "rover" | "turret" | "generator" | "dock" |
+    /// "loot" | "hazard"
+    pub kind: String,
+}
+
+/// A facility event in progress, for the HUD.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HazardStatus {
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: String, // "warn" | "danger" | "good" | "cryo"
+    /// Until the current stage ends.
+    pub seconds: f32,
+    pub x: f32,
+    pub z: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameStats {
     pub bots_destroyed: u32,
+    /// Points earned for those bots; each archetype has its own bounty.
+    pub bot_points: u32,
     pub structures_built: u32,
     pub items_salvaged: u32,
     pub time_survived_sec: f32,
@@ -385,7 +422,7 @@ impl GameStats {
     /// Points for a run. Depends only on its arguments, so equal runs always score the same.
     pub fn shift_score(&self, shift_number: u32, beacon_charge: f32, victory: bool) -> u32 {
         [
-            self.bots_destroyed.saturating_mul(150),
+            self.bot_points,
             self.structures_built.saturating_mul(75),
             self.items_salvaged.saturating_mul(35),
             shift_number.saturating_sub(1).saturating_mul(500),
@@ -448,6 +485,9 @@ pub struct HudSnapshot {
     pub player_yaw: f32,
     pub radar_blips: Vec<RadarBlip>,
     pub siren_active_timer: f32,
+    pub hazards: Vec<HazardStatus>,
+    /// An EMP drone is close enough to disrupt the flashlight.
+    pub flashlight_jammed: bool,
     pub stats: GameStats,
     pub toast: Option<ToastMsg>,
     pub fps: u32,
@@ -473,6 +513,16 @@ pub struct RenderInstance {
     pub rot_y: f32,
     pub target_height: f32,
     pub tint: [f32; 4], // rgba multiplier; a < 1.0 or tint used for hit flash / hologram
+    pub emissive: [f32; 3],
+}
+
+/// A solid-coloured box: procedural detail on bots, pipes and hazards.
+#[derive(Debug, Clone)]
+pub struct BlockInstance {
+    pub center: [f32; 3],
+    pub size: [f32; 3],
+    pub rot_y: f32,
+    pub color: [f32; 4],
     pub emissive: [f32; 3],
 }
 
@@ -520,6 +570,9 @@ pub struct RenderFrame {
     pub wave_active: bool,
     pub siren_active: bool,
     pub instances: Vec<RenderInstance>,
+    pub blocks: Vec<BlockInstance>,
+    /// Coolant on the floor, as (centre, radius).
+    pub puddle: Option<([f32; 3], f32)>,
     pub lights: Vec<PointLightDesc>,
     pub ghost: Option<BuildGhostDesc>,
     pub hp_bars: Vec<HpBarDesc>,
