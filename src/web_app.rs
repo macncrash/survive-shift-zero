@@ -3,8 +3,10 @@
 //! web/play.html owns the page: it forwards input here, calls `WebGame::tick` once per
 //! animation frame, and hands the result to web/hud.js and web/web_audio.js.
 
+use crate::gamepad::{Gamepad, PadFrame, Rumble};
 use crate::input::{self, Command, Controls, Key, UiMessage};
 use crate::render::Renderer;
+use crate::scores::Leaderboard;
 use crate::sim::GameSim;
 use crate::types::{AssetKey, GameMode, HudSnapshot, SoundEvent};
 use anyhow::{ensure, Context, Result};
@@ -46,6 +48,7 @@ pub fn hud_markup() -> String {
 struct TickOutput {
     hud: HudSnapshot,
     sounds: Vec<SoundEvent>,
+    rumble: Option<Rumble>,
     grid_online: bool,
     efficiency: f32,
     pointer_locked_wanted: bool,
@@ -56,6 +59,9 @@ pub struct WebGame {
     sim: GameSim,
     renderer: Renderer,
     controls: Controls,
+    gamepad: Gamepad,
+    /// web/hud.js keeps the saved copy.
+    scores: Leaderboard,
     backend: String,
     muted: bool,
     /// Mode at the start of the last tick.
@@ -114,12 +120,37 @@ impl WebGame {
         self.controls.scroll(delta_y, self.active_slot);
     }
 
+    /// `id` is the browser's `Gamepad.id`, which includes the USB vendor in most browsers.
+    pub fn gamepad_connected(&mut self, id: &str) {
+        self.gamepad.connect(id, None, None);
+    }
+
+    pub fn gamepad_disconnected(&mut self) {
+        self.gamepad.disconnect();
+    }
+
+    /// State of the connected gamepad in the W3C standard layout: the four stick axes, bit N
+    /// of `buttons` for button N, and the values of L2 and R2.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gamepad_frame(&mut self, lx: f32, ly: f32, rx: f32, ry: f32, buttons: u32, l2: f32, r2: f32) {
+        // The browser's vertical axes point down.
+        self.gamepad.set_frame(PadFrame {
+            left: (lx, -ly),
+            right: (rx, -ry),
+            triggers: (l2, r2),
+            buttons,
+        });
+    }
+
     /// Handle a message posted by web/hud.js.
     pub fn ui_action(&mut self, json: &str) {
-        let message = match serde_json::from_str(json) {
+        let message: UiMessage = match serde_json::from_str(json) {
             Ok(message) => message,
             Err(e) => return warn(&format!("bad HUD message {json}: {e}")),
         };
+        if message.is_click() {
+            self.controls.pad_active = false;
+        }
         match message {
             UiMessage::Ready => {}
             UiMessage::Play => self.sim.start_game(),
@@ -130,6 +161,11 @@ impl WebGame {
                 self.controls.release_all();
             }
             UiMessage::Mute => self.command(Command::ToggleMute),
+            UiMessage::Scores { json } => {
+                if self.scores.merge_json(&json).is_none() {
+                    warn("ignoring damaged high scores");
+                }
+            }
             UiMessage::Slot { slot } => self.controls.input.select_slot = Some(slot),
             UiMessage::Keydown { code } => self.set_key(&code, true),
             UiMessage::Keyup { code } => self.set_key(&code, false),
@@ -175,6 +211,8 @@ impl WebGame {
             backend: renderer.backend_name(),
             renderer,
             controls: Controls::default(),
+            gamepad: Gamepad::default(),
+            scores: Leaderboard::default(),
             muted: false,
             mode: GameMode::Title,
             active_slot: 1,
@@ -198,6 +236,13 @@ impl WebGame {
         self.count_frame(dt);
         let dt = dt.min(MAX_FRAME_DT);
 
+        let pad_command =
+            self.gamepad
+                .update(dt, self.sim.mode(), self.active_slot, &mut self.controls);
+        if let Some(command) = pad_command {
+            self.command(command);
+        }
+
         // Input from before a mode change must not leak into the new mode.
         let mode = self.sim.mode();
         if mode != self.mode {
@@ -206,6 +251,10 @@ impl WebGame {
         }
 
         let sounds = self.sim.step(dt, self.controls.for_step(self.active_slot));
+        let strength = self.sim.take_rumble();
+        let rumble = self.gamepad.rumble(dt, strength, &self.controls);
+        self.scores
+            .observe(&self.sim, (js_sys::Date::now() / 1000.0) as u64);
         let frame = self.sim.build_render_frame();
         self.active_slot = frame.active_slot;
         match self.renderer.render_window(&frame, dt) {
@@ -219,11 +268,16 @@ impl WebGame {
             }
         }
 
+        let mut hud = self
+            .sim
+            .build_hud_snapshot(self.fps, self.muted, &self.backend);
+        self.gamepad.describe(&self.controls, &mut hud);
+        hud.top_scores = self.scores.entries().to_vec();
+        hud.is_new_high_score = self.scores.is_new_high_score();
         let output = TickOutput {
-            hud: self
-                .sim
-                .build_hud_snapshot(self.fps, self.muted, &self.backend),
+            hud,
             sounds,
+            rumble,
             grid_online: frame.grid_online,
             efficiency: frame.power_efficiency,
             pointer_locked_wanted: self.sim.mode() == GameMode::Playing,

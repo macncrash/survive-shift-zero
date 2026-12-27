@@ -14,7 +14,7 @@
     position: absolute; left: 50%; top: 30%; transform: translateX(-50%); pointer-events: none;
     font-size: 16px; color: var(--amber); text-shadow: 0 0 4px #000; visibility: hidden;
   }
-  [data-mode='playing'].cursor-free #lock-hint { visibility: visible; }
+  [data-mode='playing'].cursor-free:not(.pad-active) #lock-hint { visibility: visible; }
 
   #boot { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(#141b26, #07090d 70%); }
   #boot::before {
@@ -231,6 +231,51 @@ function connectInput(audio) {
   });
 }
 
+// ---- Controllers: the game identifies and maps them; this only reads and rumbles them ----
+
+let padIndex = null; // index and id of the gamepad in use
+let padId = null;
+const PRESSED = 0.5;
+const isDown = (button) => button.pressed || button.value > PRESSED;
+
+function pollGamepad(audio) {
+  let pads = [];
+  try {
+    // Without the standard mapping there is no telling a stick from a trigger.
+    pads = [...navigator.getGamepads()].filter((p) => p && p.connected && p.mapping === 'standard');
+  } catch {} // blocked by the embedding page's permissions policy
+  // The gamepad last pressed drives the game.
+  const current = pads.find((p) => p.index === padIndex);
+  const pad = current?.buttons.some(isDown) ? current : pads.find((p) => p.buttons.some(isDown)) || current || pads[0];
+  if (!pad) {
+    if (padId !== null) game.gamepad_disconnected();
+    padIndex = padId = null;
+    return;
+  }
+  if (pad.index !== padIndex || pad.id !== padId) {
+    padIndex = pad.index;
+    padId = pad.id;
+    game.gamepad_connected(pad.id);
+  }
+  // A page in the background must not be played by accident.
+  if (!document.hasFocus()) return game.gamepad_frame(0, 0, 0, 0, 0, 0, 0);
+
+  const bits = pad.buttons.reduce((all, button, i) => (i < 17 && isDown(button) ? all | (1 << i) : all), 0);
+  // Some browsers let a gamepad press start audio, others wait for a click or key.
+  if (bits && navigator.userActivation?.isActive) audio.unlock();
+  const [lx = 0, ly = 0, rx = 0, ry = 0] = pad.axes;
+  game.gamepad_frame(lx, ly, rx, ry, bits, pad.buttons[6]?.value ?? 0, pad.buttons[7]?.value ?? 0);
+}
+
+function rumble({ strong, weak, durationMs }) {
+  try {
+    const actuator = navigator.getGamepads()[padIndex]?.vibrationActuator;
+    actuator
+      ?.playEffect?.('dual-rumble', { duration: durationMs, strongMagnitude: strong, weakMagnitude: weak })
+      ?.catch(() => {});
+  } catch {} // not every browser or controller can
+}
+
 // ---- Main loop ----
 
 const HUD_PERIOD_MS = 1000 / 30;
@@ -248,6 +293,7 @@ function run(audio) {
     try {
       if (next[0] !== size[0] || next[1] !== size[1]) game.resize(...next);
       size = next;
+      pollGamepad(audio);
       output = JSON.parse(game.tick(Math.max(0, now - last) / 1000));
     } catch (error) {
       return crash(error);
@@ -255,13 +301,15 @@ function run(audio) {
     last = now;
 
     for (const sound of output.sounds) audio.play(sound);
+    if (output.rumble) rumble(output.rumble);
     audio.setAmbient(output.gridOnline, output.efficiency);
     audio.setMuted(output.hud.muted);
 
     wantLock = output.pointerLockedWanted;
     if (!wantLock && locked()) document.exitPointerLock();
     // Only a recent click or key press entitles the page to a lock, so keep the retries rare.
-    if (wantLock && !locked() && navigator.userActivation?.isActive && now - lockTriedAt > LOCK_RETRY_MS) {
+    // With a controller the mouse is not needed.
+    if (wantLock && !locked() && !output.hud.controllerActive && navigator.userActivation?.isActive && now - lockTriedAt > LOCK_RETRY_MS) {
       lockPointer();
     }
 

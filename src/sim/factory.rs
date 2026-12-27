@@ -373,7 +373,7 @@ impl GameSim {
                 color: ARC,
             });
             self.particle(to, ParticleEventKind::Hit, ARC);
-            self.sound(SoundEvent::TurretZap);
+            self.sound_at(SoundEvent::TurretZap, from);
             self.damage_enemy(id, TURRET_DAMAGE, Vec2::ZERO);
         }
     }
@@ -398,7 +398,7 @@ impl GameSim {
     }
 
     fn explode(&mut self, at: Vec3) {
-        self.sound(SoundEvent::Explosion);
+        self.sound_at(SoundEvent::Explosion, at);
         self.particle(at, ParticleEventKind::Explosion, [1.0, 0.5, 0.12]);
         self.particle(at, ParticleEventKind::Sparks, [1.0, 0.75, 0.3]);
         self.shake = self.shake.max((1.4 - flat_distance(at, self.player.pos) / 24.0).clamp(0.0, 1.0));
@@ -481,7 +481,7 @@ impl GameSim {
         }
         e.alive = false;
         let name = e.label.unwrap_or("Structure");
-        self.sound(SoundEvent::Explosion);
+        self.sound_at(SoundEvent::Explosion, at);
         self.particle(at, ParticleEventKind::Explosion, [1.0, 0.5, 0.15]);
         match kind {
             EntityKind::GeneratorMain => self.lose("Main generator destroyed: the plant goes dark"),

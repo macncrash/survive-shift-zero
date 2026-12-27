@@ -28,6 +28,12 @@ const JUMP_SPEED: f32 = 5.4;
 const GRAVITY: f32 = 15.0;
 /// Radians per pixel of mouse travel.
 const LOOK_SENSITIVITY: f32 = 0.0022;
+/// Radians per second at full deflection of the look stick.
+const STICK_YAW_RATE: f32 = 2.4;
+const STICK_PITCH_RATE: f32 = 1.8;
+/// Rumble from events in the world is full up to the near distance and gone at the far one.
+const RUMBLE_NEAR: f32 = 3.0;
+const RUMBLE_FAR: f32 = 18.0;
 const MAX_PITCH: f32 = 1.5;
 
 const REACH: f32 = 3.4;
@@ -50,8 +56,8 @@ const MAX_LIGHTS: usize = 24;
 /// Bounds effect queues when nobody is consuming render frames.
 const MAX_PENDING_EFFECTS: usize = 256;
 
-/// Player input for one step. Key states are held; `*_pressed`, mouse deltas and
-/// `select_slot` are consumed (reset) by `GameSim::step`.
+/// Player input for one step. Key states and stick axes are held; `*_pressed`, mouse deltas
+/// and `select_slot` are consumed (reset) by `GameSim::step`.
 #[derive(Default, Debug, Clone)]
 pub struct InputState {
     pub forward: bool,
@@ -60,6 +66,12 @@ pub struct InputState {
     pub right: bool,
     pub sprint: bool,
     pub jump: bool,
+    /// Analog movement in -1..=1, right and forward. Adds to the movement keys.
+    pub move_x: f32,
+    pub move_z: f32,
+    /// Look rate in -1..=1, right and up.
+    pub look_x: f32,
+    pub look_y: f32,
     pub mouse_dx: f32,
     pub mouse_dy: f32,
     pub primary_pressed: bool,
@@ -80,6 +92,10 @@ impl InputState {
             right: self.right,
             sprint: self.sprint,
             jump: self.jump,
+            move_x: self.move_x,
+            move_z: self.move_z,
+            look_x: self.look_x,
+            look_y: self.look_y,
             ..Default::default()
         };
     }
@@ -132,6 +148,18 @@ fn view_dir(yaw: f32, pitch: f32) -> Vec3 {
     Vec3::new(-sy * cp, sp, -cy * cp)
 }
 
+fn rumble_strength(event: SoundEvent) -> f32 {
+    match event {
+        SoundEvent::Explosion => 1.0,
+        SoundEvent::PlayerHurt => 0.8,
+        SoundEvent::MetalHit { heavy: true } => 0.55,
+        SoundEvent::Build => 0.4,
+        SoundEvent::TurretZap => 0.3,
+        SoundEvent::MetalHit { heavy: false } => 0.25,
+        _ => 0.0,
+    }
+}
+
 /// What the centre of the screen is pointing at.
 #[derive(Debug, Clone, Copy)]
 struct Aim {
@@ -169,6 +197,8 @@ pub struct GameSim {
     damage_flash: f32,
     heal_flash: f32,
     shake: f32,
+    /// Strongest controller rumble (0..=1) since `take_rumble`.
+    rumble: f32,
     toast_msg: Option<(ToastMsg, f32)>,
     sounds: Vec<SoundEvent>,
     particles: Vec<ParticleEvent>,
@@ -233,6 +263,7 @@ impl GameSim {
                 structures_built: 0,
                 items_salvaged: 0,
                 time_survived_sec: 0.0,
+                score: 0,
             },
             active_slot: 1,
             build_rot: 0.0,
@@ -247,6 +278,7 @@ impl GameSim {
             damage_flash: 0.0,
             heal_flash: 0.0,
             shake: 0.0,
+            rumble: 0.0,
             toast_msg: None,
             sounds: Vec::new(),
             particles: Vec::new(),
@@ -365,7 +397,7 @@ impl GameSim {
             self.decay_feedback(dt);
         }
         if self.mode == GameMode::Playing {
-            self.apply_actions(input);
+            self.apply_actions(dt, input);
             let mut left = dt;
             while left > 1e-6 && self.mode == GameMode::Playing {
                 let h = left.min(SUBSTEP);
@@ -407,10 +439,11 @@ impl GameSim {
         }
     }
 
-    fn apply_actions(&mut self, input: &InputState) {
+    fn apply_actions(&mut self, dt: f32, input: &InputState) {
         let p = &mut self.player;
-        p.yaw -= input.mouse_dx * LOOK_SENSITIVITY;
-        p.pitch = (p.pitch - input.mouse_dy * LOOK_SENSITIVITY).clamp(-MAX_PITCH, MAX_PITCH);
+        p.yaw -= input.mouse_dx * LOOK_SENSITIVITY + input.look_x * STICK_YAW_RATE * dt;
+        let pitch_up = input.look_y * STICK_PITCH_RATE * dt - input.mouse_dy * LOOK_SENSITIVITY;
+        p.pitch = (p.pitch + pitch_up).clamp(-MAX_PITCH, MAX_PITCH);
         if let Some(slot) = input.select_slot {
             self.select_slot(slot);
         }
@@ -453,8 +486,14 @@ impl GameSim {
 
     fn move_player(&mut self, dt: f32, input: &InputState) {
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-        let (fwd, strafe) = (axis(input.forward, input.back), axis(input.right, input.left));
-        let moving = fwd != 0.0 || strafe != 0.0;
+        // Keys and stick add up, but never to more than full speed.
+        let tilt = Vec2::new(
+            axis(input.right, input.left) + input.move_x,
+            axis(input.forward, input.back) + input.move_z,
+        )
+        .clamp_length_max(1.0);
+        let (strafe, fwd) = (tilt.x, tilt.y);
+        let moving = tilt != Vec2::ZERO;
         if moving || input.jump {
             self.pose_hold = false;
         }
@@ -473,7 +512,7 @@ impl GameSim {
         } else if p.stamina > 20.0 {
             p.winded = false;
         }
-        let sprinting = input.sprint && moving && fwd >= 0.0 && !p.winded;
+        let sprinting = input.sprint && moving && fwd >= -0.1 && !p.winded;
         let drain = if sprinting { -18.0 } else { 14.0 };
         p.stamina = (p.stamina + drain * dt).clamp(0.0, PLAYER_MAX_STAMINA);
 
@@ -483,7 +522,7 @@ impl GameSim {
         }
 
         let (s, c) = p.yaw.sin_cos();
-        let wish = (Vec2::new(-s, -c) * fwd + Vec2::new(c, -s) * strafe).normalize_or_zero();
+        let wish = Vec2::new(-s, -c) * fwd + Vec2::new(c, -s) * strafe;
         let speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
         let before = Vec2::new(p.pos.x, p.pos.z);
         let feet = p.feet();
@@ -890,7 +929,26 @@ impl GameSim {
         self.toast_msg = Some((msg, 3.2));
     }
 
+    /// Emit a sound the player feels at full strength.
     fn sound(&mut self, event: SoundEvent) {
+        self.rumble = self.rumble.max(rumble_strength(event));
+        self.push_sound(event);
+    }
+
+    /// Emit a sound from somewhere in the world; its rumble fades with distance.
+    fn sound_at(&mut self, event: SoundEvent, at: Vec3) {
+        let distance = flat_distance(at, self.player.pos);
+        let near = ((RUMBLE_FAR - distance) / (RUMBLE_FAR - RUMBLE_NEAR)).clamp(0.0, 1.0);
+        self.rumble = self.rumble.max(rumble_strength(event) * near);
+        self.push_sound(event);
+    }
+
+    /// The strongest rumble (0..=1) since the last call.
+    pub fn take_rumble(&mut self) -> f32 {
+        std::mem::take(&mut self.rumble)
+    }
+
+    fn push_sound(&mut self, event: SoundEvent) {
         if self.sounds.len() < MAX_PENDING_EFFECTS {
             self.sounds.push(event);
         }
@@ -1139,6 +1197,20 @@ impl GameSim {
         structures.chain(bots).collect()
     }
 
+    /// Run statistics with the live score.
+    pub fn stats(&self) -> GameStats {
+        let victory = self.mode == GameMode::Victory;
+        GameStats {
+            score: self.stats.shift_score(self.director.shift, self.beacon, victory),
+            ..self.stats.clone()
+        }
+    }
+
+    pub fn shift_number(&self) -> u32 {
+        self.director.shift
+    }
+
+    /// The controller and leaderboard belong to the host, which fills in those fields.
     pub fn build_hud_snapshot(&self, fps: u32, muted: bool, backend: &str) -> HudSnapshot {
         let p = &self.player;
         HudSnapshot {
@@ -1176,13 +1248,18 @@ impl GameSim {
             player_yaw: p.yaw,
             radar_blips: self.radar_blips(),
             siren_active_timer: self.siren_timer,
-            stats: self.stats.clone(),
+            stats: self.stats(),
             toast: self.toast_msg.as_ref().map(|(msg, _)| msg.clone()),
             fps,
             muted,
             damage_flash: self.damage_flash > 0.0,
             heal_flash: self.heal_flash > 0.0,
             backend: backend.to_string(),
+            controller_kind: ControllerKind::None,
+            controller_name: None,
+            controller_active: false,
+            top_scores: Vec::new(),
+            is_new_high_score: false,
         }
     }
 
@@ -1448,6 +1525,78 @@ mod tests {
         let yaw = s.player.yaw;
         s.step(DT, &mut InputState { mouse_dx: 50.0, ..Default::default() });
         assert!(s.player.yaw < yaw);
+    }
+
+    #[test]
+    fn left_stick_moves_in_proportion_and_blends_with_keys() {
+        let travel = |held: InputState| {
+            let mut s = sandbox();
+            s.set_camera_pose([10.0, 1.72, 0.0], 0.0, 0.0);
+            run_with(&mut s, 0.3, &held);
+            Vec2::new(s.player.pos.x - 10.0, s.player.pos.z)
+        };
+        let forward = InputState { forward: true, ..Default::default() };
+        let keys = travel(forward.clone());
+        let full = travel(InputState { move_z: 1.0, ..Default::default() });
+        assert!((keys - full).length() < 1e-4, "full tilt matches W");
+        let half = travel(InputState { move_z: 0.5, ..Default::default() });
+        assert!((half.y - full.y * 0.5).abs() < 1e-3);
+        assert!(travel(InputState { move_x: 1.0, ..Default::default() }).x > 1.0);
+        let both = travel(InputState { move_z: 1.0, ..forward.clone() });
+        assert!((both - full).length() < 1e-4, "stick and key together are no faster");
+        let opposed = travel(InputState { move_z: -1.0, ..forward });
+        assert!(opposed.length() < 1e-4);
+        assert_eq!(travel(InputState::default()), Vec2::ZERO);
+    }
+
+    #[test]
+    fn right_stick_looks_at_a_rate_independent_of_frame_time() {
+        let turn = |dt: f32, steps: usize| {
+            let mut s = sandbox();
+            let mut held = InputState { look_x: 1.0, look_y: 0.5, ..Default::default() };
+            for _ in 0..steps {
+                s.step(dt, &mut held); // axes stay held across steps
+            }
+            (s.player.yaw, s.player.pitch)
+        };
+        let (yaw, pitch) = turn(1.0 / 60.0, 30);
+        assert!((yaw + STICK_YAW_RATE * 0.5).abs() < 1e-3, "right turns right");
+        assert!((pitch - STICK_PITCH_RATE * 0.25).abs() < 1e-3, "up looks up");
+        let (slow_yaw, slow_pitch) = turn(0.1, 5);
+        assert!((yaw - slow_yaw).abs() < 1e-3 && (pitch - slow_pitch).abs() < 1e-3);
+        assert_eq!(turn(0.1, 50).1, MAX_PITCH);
+    }
+
+    #[test]
+    fn rumble_fades_with_distance_and_is_taken_once() {
+        let mut s = sandbox();
+        s.set_camera_pose([0.0, 1.72, 10.0], 0.0, 0.0);
+        s.take_rumble();
+        s.sound_at(SoundEvent::Explosion, Vec3::new(0.0, 0.0, 9.0));
+        assert_eq!(s.take_rumble(), 1.0);
+        assert_eq!(s.take_rumble(), 0.0);
+        s.sound_at(SoundEvent::Explosion, Vec3::new(0.0, 0.0, -2.0));
+        let mid = s.take_rumble();
+        assert!(mid > 0.0 && mid < 1.0);
+        s.sound_at(SoundEvent::TurretZap, Vec3::new(0.0, 0.0, -30.0));
+        assert_eq!(s.take_rumble(), 0.0);
+        s.sound(SoundEvent::Footstep { sprinting: true });
+        assert_eq!(s.take_rumble(), 0.0);
+    }
+
+    #[test]
+    fn score_follows_the_run() {
+        let mut s = sandbox();
+        assert_eq!(s.stats().score, 0);
+        s.stats.bots_destroyed = 4;
+        s.stats.structures_built = 3;
+        s.stats.items_salvaged = 2;
+        s.director.shift = 3;
+        s.beacon = 41.9;
+        let playing = 4 * 150 + 3 * 75 + 2 * 35 + 2 * 500 + 41 * 20;
+        assert_eq!(s.build_hud_snapshot(60, false, "t").stats.score, playing);
+        s.win("done");
+        assert_eq!(s.stats().score, playing + 2500);
     }
 
     #[test]

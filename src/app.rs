@@ -5,14 +5,16 @@
 //! and as IPC messages from the page; `Controls` merges the two.
 
 use crate::audio::AudioEngine;
+use crate::gamepad::{native::Pads, Gamepad};
 use crate::input::{recipes_json, Command, Controls, Key, UiMessage, WHEEL_STEP};
 use crate::render::Renderer;
+use crate::scores::{Leaderboard, ScoreFile};
 use crate::sim::{GameSim, InputState};
 use crate::types::{GameMode, HudSnapshot, RenderFrame};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -84,12 +86,18 @@ fn key_from_winit(code: KeyCode) -> Option<Key> {
 
 pub fn run(assets_dir: &Path) -> Result<()> {
     let sim = GameSim::new(assets_dir)?;
+    let score_file = ScoreFile::in_home();
     let event_loop = EventLoop::<UiMessage>::with_user_event().build()?;
     let mut app = App {
         shell: None,
         sim,
         audio: AudioEngine::new(true),
         controls: Controls::default(),
+        pads: Pads::new(),
+        gamepad: Gamepad::default(),
+        focused: true,
+        scores: score_file.load(),
+        score_file,
         assets_dir: assets_dir.to_path_buf(),
         proxy: event_loop.create_proxy(),
         error: None,
@@ -104,6 +112,13 @@ struct App {
     sim: GameSim,
     audio: AudioEngine,
     controls: Controls,
+    pads: Pads,
+    gamepad: Gamepad,
+    /// The window or its HUD has the keyboard. Controllers report to every application, so
+    /// they are only listened to while it does.
+    focused: bool,
+    scores: Leaderboard,
+    score_file: ScoreFile,
     assets_dir: PathBuf,
     proxy: EventLoopProxy<UiMessage>,
     /// Fatal error to report once the event loop has exited.
@@ -249,6 +264,12 @@ impl Shell {
     }
 }
 
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 fn webview_bounds(window: &Window) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
@@ -303,6 +324,15 @@ impl App {
         shell.last_frame = now;
         shell.count_frame(now);
 
+        self.pads.poll(&mut self.gamepad, self.focused);
+        let mode = self.sim.mode();
+        if let Some(command) =
+            self.gamepad
+                .update(dt, mode, shell.active_slot, &mut self.controls)
+        {
+            command.apply(&mut self.sim, &mut self.controls);
+        }
+
         // Mode changes come from messages, keys and the simulation itself, so react to them
         // here, before stepping, where stale input can still be discarded.
         let mode = self.sim.mode();
@@ -316,6 +346,15 @@ impl App {
         for sound in self.sim.step(dt, self.controls.for_step(shell.active_slot)) {
             self.audio.play(sound);
         }
+        let strength = self.sim.take_rumble();
+        if let Some(rumble) = self.gamepad.rumble(dt, strength, &self.controls) {
+            self.pads.play(rumble);
+        }
+        if self.scores.observe(&self.sim, unix_time()) {
+            if let Err(e) = self.score_file.save(&self.scores) {
+                log::warn!("saving the high scores: {e:#}");
+            }
+        }
 
         let frame = self.sim.build_render_frame();
         shell.active_slot = frame.active_slot;
@@ -325,9 +364,12 @@ impl App {
         let hud_due = shell.last_hud.is_none_or(|at| now - at >= HUD_PERIOD);
         if shell.hud_ready && (hud_due || mode_changed) {
             shell.last_hud = Some(now);
-            let snapshot =
+            let mut snapshot =
                 self.sim
                     .build_hud_snapshot(shell.fps, self.audio.is_muted(), &shell.backend);
+            self.gamepad.describe(&self.controls, &mut snapshot);
+            snapshot.top_scores = self.scores.entries().to_vec();
+            snapshot.is_new_high_score = self.scores.is_new_high_score();
             shell.update_hud(&snapshot);
         }
 
@@ -370,6 +412,13 @@ impl ApplicationHandler<UiMessage> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, message: UiMessage) {
+        if message.is_interaction() {
+            // On some systems focusing the HUD counts as the window losing focus.
+            self.focused = true;
+        }
+        if message.is_click() {
+            self.controls.pad_active = false;
+        }
         match message {
             UiMessage::Ready => {
                 if let Some(shell) = &mut self.shell {
@@ -381,6 +430,7 @@ impl ApplicationHandler<UiMessage> for App {
             UiMessage::Resume => self.sim.resume_game(),
             UiMessage::Restart => self.restart(),
             UiMessage::Mute => self.command(Command::ToggleMute),
+            UiMessage::Scores { .. } => {} // only the browser build keeps scores in the page
             UiMessage::Slot { slot } => self.controls.input.select_slot = Some(slot),
             UiMessage::Keydown { code } => {
                 if let Some(key) = Key::from_dom(&code) {
@@ -406,7 +456,9 @@ impl ApplicationHandler<UiMessage> for App {
                     shell.resize(size);
                 }
             }
+            WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
+                self.focused = false;
                 self.controls.release_all();
                 self.sim.pause_game();
                 // Do not wait for the next frame: an occluded window may not get one.

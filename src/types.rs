@@ -377,6 +377,47 @@ pub struct GameStats {
     pub structures_built: u32,
     pub items_salvaged: u32,
     pub time_survived_sec: f32,
+    /// Filled in by `GameSim::stats`; see `shift_score`.
+    pub score: u32,
+}
+
+impl GameStats {
+    /// Points for a run. Depends only on its arguments, so equal runs always score the same.
+    pub fn shift_score(&self, shift_number: u32, beacon_charge: f32, victory: bool) -> u32 {
+        [
+            self.bots_destroyed.saturating_mul(150),
+            self.structures_built.saturating_mul(75),
+            self.items_salvaged.saturating_mul(35),
+            shift_number.saturating_sub(1).saturating_mul(500),
+            (beacon_charge as u32).saturating_mul(20),
+            if victory { 2500 } else { 0 },
+        ]
+        .into_iter()
+        .fold(0, u32::saturating_add)
+    }
+}
+
+/// One finished run on the leaderboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreEntry {
+    pub callsign: String,
+    pub score: u32,
+    pub shift: u32,
+    pub bots: u32,
+    pub victory: bool,
+    pub timestamp_sec: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ControllerKind {
+    #[default]
+    None,
+    // "playstation", which `snake_case` would spell "play_station".
+    PlayStation,
+    Xbox,
+    Generic,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,6 +455,15 @@ pub struct HudSnapshot {
     pub damage_flash: bool,
     pub heal_flash: bool,
     pub backend: String,
+    /// The connected controller, whether or not it is in use.
+    pub controller_kind: ControllerKind,
+    pub controller_name: Option<String>,
+    /// The controller was used more recently than the keyboard and mouse.
+    pub controller_active: bool,
+    /// Best runs, highest first.
+    pub top_scores: Vec<ScoreEntry>,
+    /// The run that just ended beat every earlier one.
+    pub is_new_high_score: bool,
 }
 
 #[derive(Debug, Clone)]

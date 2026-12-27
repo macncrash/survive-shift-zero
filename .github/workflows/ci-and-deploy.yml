@@ -47,6 +47,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
             libssl-dev \
+            libudev-dev \
             pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
