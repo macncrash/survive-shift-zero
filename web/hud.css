@@ -102,6 +102,13 @@ button.primary:hover { background: #fbb53a; box-shadow: 0 0 38px rgba(245, 158, 
 #grid-state { color: var(--c); }
 #grid-pill.warn, #toast.warn { --c: var(--amber); }
 #grid-pill.danger, #toast.danger { --c: var(--red); }
+.hazard { --b: 5px; --c: var(--cyan); padding: 4px 10px; display: flex; gap: 10px; }
+.hazard span { color: var(--c); }
+.hazard.warn { --c: var(--amber); }
+.hazard.danger { --c: var(--red); animation: hazard 0.5s steps(2) infinite; }
+.hazard.good { --c: var(--green); }
+@keyframes hazard { 50% { background-color: rgba(239, 68, 68, 0.35); } }
+@media (prefers-reduced-motion: reduce) { .hazard.danger { animation: none; } }
 #toast { --c: var(--cyan); padding: 6px 14px; text-align: center; color: var(--c); opacity: 0; transition: opacity 0.2s; }
 #toast.good { --c: var(--green); }
 #toast.on { opacity: 1; }
@@ -126,7 +133,7 @@ button.primary:hover { background: #fbb53a; box-shadow: 0 0 38px rgba(245, 158, 
 
 /* ---- Controller notice: outside #hud, so it also shows over the menus ---- */
 #pad-toast {
-  --c: var(--cyan); position: absolute; top: calc(var(--edge) + 128px); left: 50%; transform: translateX(-50%);
+  --c: var(--cyan); position: absolute; top: calc(var(--edge) + 184px); left: 50%; transform: translateX(-50%);
   padding: 6px 14px; color: var(--c); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 0.2s;
 }
 #pad-toast.on { opacity: 1; }
@@ -149,6 +156,7 @@ body:not(.pad-active) :is(.pad-only, .pad-legend), .pad-active #controls { displ
 .meter .bar { margin: 0; }
 .meter b { text-align: right; }
 .meter.low { --c: var(--red) !important; color: var(--red); }
+.meter.jammed { --c: #c084fc !important; color: #c084fc; }
 .meter.off { color: var(--dim); }
 .meter.off .bar { opacity: 0.3; }
 #counters { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 7px; text-align: center; }
