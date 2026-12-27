@@ -110,6 +110,37 @@ struct App {
     error: Option<anyhow::Error>,
 }
 
+/// Measure consecutive active frames only. After an idle interval the first
+/// redraw establishes a new baseline for both simulation time and FPS.
+#[derive(Default)]
+struct FrameClock {
+    last: Option<Instant>,
+    elapsed: Duration,
+    frames: u32,
+    fps: u32,
+}
+
+impl FrameClock {
+    fn tick(&mut self, now: Instant) -> f32 {
+        let Some(last) = self.last.replace(now) else {
+            return 0.0;
+        };
+        let dt = now - last;
+        self.elapsed += dt;
+        self.frames += 1;
+        if self.elapsed >= FPS_WINDOW {
+            self.fps = (self.frames as f32 / self.elapsed.as_secs_f32()).round() as u32;
+            self.frames = 0;
+            self.elapsed = Duration::ZERO;
+        }
+        dt.as_secs_f32().min(MAX_FRAME_DT)
+    }
+
+    fn suspend(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Everything tied to the open window. Fields drop in order, so the window goes last.
 struct Shell {
     webview: WebView,
@@ -128,11 +159,8 @@ struct Shell {
     mode: GameMode,
     active_slot: u8,
     captured_at: Instant,
-    last_frame: Instant,
+    clock: FrameClock,
     last_hud: Option<Instant>,
-    fps: u32,
-    fps_frames: u32,
-    fps_since: Instant,
     render_failures: u32,
 }
 
@@ -175,11 +203,8 @@ impl Shell {
             mode: GameMode::Title,
             active_slot: 1,
             captured_at: now,
-            last_frame: now,
+            clock: FrameClock::default(),
             last_hud: None,
-            fps: 0,
-            fps_frames: 0,
-            fps_since: now,
             render_failures: 0,
         })
     }
@@ -192,6 +217,7 @@ impl Shell {
         if let Err(e) = self.webview.set_bounds(webview_bounds(&self.window)) {
             log::warn!("resizing the HUD: {e}");
         }
+        self.window.request_redraw();
     }
 
     /// Lock and hide the cursor for mouse look, or give it back. If it cannot be locked it
@@ -237,16 +263,6 @@ impl Shell {
             }
         }
     }
-
-    fn count_frame(&mut self, now: Instant) {
-        self.fps_frames += 1;
-        let elapsed = now - self.fps_since;
-        if elapsed >= FPS_WINDOW {
-            self.fps = (self.fps_frames as f32 / elapsed.as_secs_f32()).round() as u32;
-            self.fps_frames = 0;
-            self.fps_since = now;
-        }
-    }
 }
 
 fn webview_bounds(window: &Window) -> Rect {
@@ -265,6 +281,10 @@ impl App {
             self.audio.toggle_mute();
         } else {
             command.apply(&mut self.sim, &mut self.controls);
+        }
+        // Native keyboard commands (Escape, M) can arrive while drawing is idle.
+        if let Some(shell) = &self.shell {
+            shell.window.request_redraw();
         }
     }
 
@@ -298,14 +318,21 @@ impl App {
         let Some(shell) = &mut self.shell else {
             return Ok(());
         };
+        // Acquiring a drawable for a hidden window can block the main thread.
+        if shell.occluded {
+            return Ok(());
+        }
         let now = Instant::now();
-        let dt = (now - shell.last_frame).as_secs_f32().min(MAX_FRAME_DT);
-        shell.last_frame = now;
-        shell.count_frame(now);
 
         // Mode changes come from messages, keys and the simulation itself, so react to them
         // here, before stepping, where stale input can still be discarded.
         let mode = self.sim.mode();
+        let dt = if mode == GameMode::Paused {
+            shell.clock.suspend();
+            0.0
+        } else {
+            shell.clock.tick(now)
+        };
         let mode_changed = mode != shell.mode;
         if mode_changed {
             shell.mode = mode;
@@ -323,20 +350,23 @@ impl App {
             .set_ambient(frame.grid_online, frame.power_efficiency);
 
         let hud_due = shell.last_hud.is_none_or(|at| now - at >= HUD_PERIOD);
-        if shell.hud_ready && (hud_due || mode_changed) {
+        if shell.hud_ready && (hud_due || mode_changed || mode == GameMode::Paused) {
             shell.last_hud = Some(now);
             let snapshot =
                 self.sim
-                    .build_hud_snapshot(shell.fps, self.audio.is_muted(), &shell.backend);
+                    .build_hud_snapshot(shell.clock.fps, self.audio.is_muted(), &shell.backend);
             shell.update_hud(&snapshot);
         }
 
-        // Acquiring a drawable for a hidden window can block the main thread.
-        if shell.occluded {
-            return Ok(());
-        }
-        match shell.renderer.render_window(&frame, dt) {
-            Ok(()) => shell.render_failures = 0,
+        match shell.renderer.try_render_window(&frame, dt) {
+            Ok(presented) => {
+                shell.render_failures = 0;
+                // A paused scene needs just one successful draw. The OS, HUD and
+                // keyboard can still request another frame when something changes.
+                if mode != GameMode::Paused || !presented {
+                    shell.window.request_redraw();
+                }
+            }
             Err(e) => {
                 shell.render_failures += 1;
                 if shell.render_failures >= MAX_RENDER_FAILURES {
@@ -370,6 +400,10 @@ impl ApplicationHandler<UiMessage> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, message: UiMessage) {
+        // The webview can become ready, resume or restart while the loop is idle.
+        if let Some(shell) = self.shell.as_ref().filter(|s| s.mode == GameMode::Paused) {
+            shell.window.request_redraw();
+        }
         match message {
             UiMessage::Ready => {
                 if let Some(shell) = &mut self.shell {
@@ -417,7 +451,12 @@ impl ApplicationHandler<UiMessage> for App {
             WindowEvent::Occluded(occluded) => {
                 if let Some(shell) = &mut self.shell {
                     shell.occluded = occluded;
-                    shell.window.request_redraw();
+                    if occluded {
+                        shell.clock.suspend();
+                    } else {
+                        shell.last_hud = None;
+                        shell.window.request_redraw();
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
@@ -436,11 +475,7 @@ impl ApplicationHandler<UiMessage> for App {
             }),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.frame() {
-                    return self.fail(event_loop, e);
-                }
-                // An occluded window has no drawable to wait on, so let the loop go idle.
-                if let Some(shell) = self.shell.as_ref().filter(|s| !s.occluded) {
-                    shell.window.request_redraw();
+                    self.fail(event_loop, e);
                 }
             }
             _ => {}
@@ -829,6 +864,35 @@ pub fn record_demo(assets_dir: &Path, out_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resuming_discards_the_partial_fps_sample_and_idle_time() {
+        let mut clock = FrameClock::default();
+        let start = Instant::now();
+        for i in 0..=70 {
+            clock.tick(start + Duration::from_millis(i * 10));
+        }
+        assert_eq!(clock.fps, 100);
+
+        // Including the 1.7 s gap in the partial sample would report 21 / 1.9 = 11 FPS.
+        clock.suspend();
+        let resumed = start + Duration::from_millis(2400);
+        assert_eq!(clock.tick(resumed), 0.0);
+        assert_eq!(clock.fps, 0);
+        for i in 1..=25 {
+            clock.tick(resumed + Duration::from_millis(i * 20));
+        }
+        assert_eq!(clock.fps, 50);
+    }
+
+    #[test]
+    fn slow_active_frames_still_count_their_full_duration() {
+        let mut clock = FrameClock::default();
+        let start = Instant::now();
+        clock.tick(start);
+        assert_eq!(clock.tick(start + Duration::from_millis(500)), MAX_FRAME_DT);
+        assert_eq!(clock.fps, 2);
+    }
 
     #[test]
     fn hud_is_one_self_contained_document() {
