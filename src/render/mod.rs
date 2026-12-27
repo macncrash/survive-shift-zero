@@ -602,6 +602,11 @@ impl Renderer {
     }
 
     pub fn render_window(&mut self, frame: &RenderFrame, dt: f32) -> Result<()> {
+        self.try_render_window(frame, dt).map(|_| ())
+    }
+
+    /// Returns false when a transient surface issue requires another redraw.
+    pub(crate) fn try_render_window(&mut self, frame: &RenderFrame, dt: f32) -> Result<bool> {
         // Effects are handed over once, so consume them even if this frame is not presented.
         self.advance(frame, dt);
         let window = self
@@ -609,14 +614,14 @@ impl Renderer {
             .as_ref()
             .context("render_window called on a headless renderer")?;
         if window.config.width == 0 || window.config.height == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let output = match window.surface.get_current_texture() {
             Ok(output) => output,
-            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 window.surface.configure(&self.device, &window.config);
-                return Ok(());
+                return Ok(false);
             }
             Err(e) => return Err(e).context("acquiring swapchain image"),
         };
@@ -627,7 +632,7 @@ impl Renderer {
         let encoder = self.encode(frame, &view);
         self.queue.submit([encoder.finish()]);
         output.present();
-        Ok(())
+        Ok(true)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
