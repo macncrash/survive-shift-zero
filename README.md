@@ -59,6 +59,32 @@ You are the last night-shift engineer trapped inside **Automated Assembly Plant 
 | `M` | Toggle Audio Mute |
 | `ESC` | Pause / Release Cursor |
 
+### Controllers
+
+PlayStation (DualSense, DualShock 4), Xbox and other standard gamepads work on desktop and in the browser. On-screen prompts switch to match whichever device you touched last.
+
+| PlayStation | Xbox | Action |
+|---|---|---|
+| Left Stick / `L3` | Left Stick / `LS` | Move / Sprint (click; stops when you let go of the stick) |
+| Right Stick | Right Stick | Look |
+| `R2` | `RT` | Swing / Hold Drill / Place Machine |
+| `L2` | `LT` | Rotate Hologram / Recycle Machine |
+| `L1` / `R1` | `LB` / `RB` | Previous / Next Slot |
+| `✕` | `A` | Jump; Start / Resume / Restart in menus |
+| `□` | `X` | Interact |
+| `△` | `Y` | Flashlight |
+| `○` | `B` | First-Aid Kit |
+| D-Pad `←` / `→` | D-Pad `←` / `→` | Sledgehammer / Arc Turret |
+| `OPTIONS` | `MENU` | Pause / Resume |
+
+In the browser, press any button to wake the controller. Some browsers keep audio off until the first click or key press. Rumble works in browsers that support it and on native Linux and Windows builds, but not on native macOS.
+
+---
+
+## Scoring
+
+`150 × bots destroyed + 75 × structures built + 35 × items salvaged + 500 × shifts completed + 20 × beacon %`, plus `2500` for escaping. The ten best runs are kept on the title screen, stored in `~/.local/share/survive/scores.json` on desktop and in `localStorage` in the browser.
+
 ---
 
 ## Architecture

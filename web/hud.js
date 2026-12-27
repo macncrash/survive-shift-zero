@@ -26,11 +26,110 @@
     const r = Math.max(0, Math.min(1, ratio || 0)).toFixed(3);
     if (changed(id, r)) $(id).style.transform = `scaleX(${r})`;
   };
+  const hide = (id, hidden) => {
+    if (changed(`${id}.hidden`, hidden)) $(id).hidden = hidden;
+  };
   const el = (parent, tag, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
   const clock = (sec) => {
     const s = Math.max(0, Math.ceil(sec));
     return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   };
+
+  // ---- Controllers: prompts are written for the keyboard and mouse, and translated here ----
+
+  const glyphs = (confirm, interact, medkit, light, l1, r1, l2, r2, l3, pause) => ({
+    // Thin spaces: in the display font the cross would touch the brackets.
+    ENTER: `\u2009${confirm}\u2009`, SPACE: confirm, E: interact, Q: medkit, F: light,
+    LMB: r2, RMB: l2, R: l2, SHIFT: l3, ESC: pause, SLOTS: `${l1} ${r1}`,
+  });
+  const XBOX = glyphs('A', 'X', 'B', 'Y', 'LB', 'RB', 'LT', 'RT', 'LS', 'MENU');
+  const PADS = {
+    playstation: {
+      badge: (name) => (name === 'DualSense' ? 'PS DUALSENSE' : 'PLAYSTATION CONTROLLER'),
+      title: 'PLAYSTATION CONTROLLER',
+      glyphs: glyphs('\u2715', '\u25a1', '\u25cb', '\u25b3', 'L1', 'R1', 'L2', 'R2', 'L3', 'OPTIONS'),
+    },
+    xbox: { badge: () => 'XBOX CONTROLLER', title: 'XBOX CONTROLLER', glyphs: XBOX },
+    generic: { badge: () => 'GAMEPAD', title: 'CONTROLLER', glyphs: XBOX },
+  };
+  let pad = null; // the PADS entry whose glyphs are on screen, or null for keyboard and mouse
+  const prompt = (s) => (pad ? s.replace(/\[([A-Z]+)\]/g, (all, key) => (pad.glyphs[key] ? `[${pad.glyphs[key]}]` : all)) : s);
+
+  function drawLegends() {
+    const g = pad.glyphs;
+    const rows = [
+      ['L STICK', 'Move'], [g.LMB, 'Strike / place'],
+      [g.SHIFT, 'Sprint'], [g.RMB, 'Rotate / recycle'],
+      ['R STICK', 'Look'], [g.SLOTS, 'Tools & machines'],
+      [g.SPACE, 'Jump'], [g.E, 'Interact'],
+      [g.F, 'Flashlight'], [g.Q, 'Use medkit'],
+      ['D-PAD \u2190\u2192', 'Sledge / turret'], [g.ESC, 'Pause'],
+    ];
+    for (const legend of document.querySelectorAll('.pad-legend')) {
+      legend.replaceChildren();
+      for (const [key, action] of rows) {
+        el(legend, 'dt', { textContent: key });
+        el(legend, 'dd', { textContent: action });
+      }
+    }
+    for (const span of document.querySelectorAll('.confirm')) span.textContent = `[${g.ENTER}] `;
+  }
+
+  let connected = null; // title of the connected controller
+  let toastTimer = 0;
+  function updateController({ controllerKind, controllerName, controllerActive }) {
+    const known = PADS[controllerKind] || null;
+    const title = known && known.title;
+    if (title !== connected) {
+      text('pad-toast', title ? `${title} CONNECTED` : 'CONTROLLER DISCONNECTED');
+      toggle('pad-toast', 'on', true);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toggle('pad-toast', 'on', false), 3500);
+      connected = title;
+    }
+    hide('pad-badge', !known);
+    if (known) text('pad-badge', known.badge(controllerName));
+
+    const next = controllerActive ? known : null;
+    if (next === pad) return;
+    pad = next;
+    document.body.classList.toggle('pad-active', Boolean(pad));
+    if (pad) drawLegends();
+  }
+
+  // ---- Leaderboard: the browser build keeps it in localStorage, the desktop build in a file ----
+
+  const SCORES_KEY = 'survive-shift-zero.scores';
+  const inBrowser = !window.ipc && Boolean(window.__WEB_IPC__);
+  const points = (n) => n.toLocaleString('en-US');
+
+  function loadScores() {
+    if (!inBrowser) return;
+    try {
+      const json = localStorage.getItem(SCORES_KEY);
+      if (json) post({ type: 'scores', json });
+    } catch {} // storage may be blocked; scores then last until the page closes
+  }
+
+  function updateScores(scores) {
+    const json = JSON.stringify(scores);
+    if (!changed('scores', json)) return;
+    if (inBrowser && scores.length) {
+      try {
+        localStorage.setItem(SCORES_KEY, json);
+      } catch {}
+    }
+    const list = $('score-list');
+    list.replaceChildren();
+    if (!scores.length) el(list, 'li', { className: 'empty', textContent: 'No shifts on record yet' });
+    scores.forEach((entry, i) => {
+      const row = el(list, 'li', { className: entry.victory ? 'won' : '' });
+      el(row, 'span', { textContent: i + 1 });
+      el(row, 'span', { textContent: entry.callsign });
+      el(row, 'span', { textContent: entry.victory ? 'ESCAPED' : `SHIFT ${entry.shift}` });
+      el(row, 'b', { textContent: points(entry.score) });
+    });
+  }
 
   // ---- Generated widgets ----
 
@@ -63,7 +162,7 @@
   for (const [key, label] of COUNTERS) {
     const cell = el($('counters'), 'div', {});
     el(cell, 'b', { id: `c-${key}`, textContent: '0' });
-    el(cell, 'span', { textContent: label });
+    el(cell, 'span', { id: `c-${key}-label`, textContent: label });
   }
 
   // Build costs are injected by the Rust host from BUILDABLE_RECIPES.
@@ -199,7 +298,6 @@
       text('modal-text', MODALS[mode][1]);
       $('resume').hidden = mode !== 'paused';
       $('restart').classList.toggle('primary', mode !== 'paused');
-      text('restart', mode === 'paused' ? 'RESTART' : '[ENTER] RESTART');
     }
   }
 
@@ -234,8 +332,8 @@
 
   function updateScanner(t) {
     toggle('scanner', 'on', t);
-    text('prompt-main', t ? t.prompt : '');
-    text('prompt-alt', (t && t.secondaryPrompt) || '');
+    text('prompt-main', t ? prompt(t.prompt) : '');
+    text('prompt-alt', prompt((t && t.secondaryPrompt) || ''));
     if (!t) return;
     text('scan-entity', `#${t.entityId}`);
     text('scan-label', t.label);
@@ -244,7 +342,7 @@
     text('scan-mass', `${t.massKg.toFixed(t.massKg < 10 ? 2 : 1)} kg`);
     text('scan-dims', `${t.dimensions.map((d) => d.toFixed(2)).join(' \u00d7 ')} m`);
     const hasHp = t.hp != null && t.maxHp > 0;
-    if (changed('scan-hp.hidden', !hasHp)) $('scan-hp').hidden = !hasHp;
+    hide('scan-hp', !hasHp);
     if (hasHp) {
       text('scan-hp-value', `${t.hp} / ${t.maxHp}`);
       fill('scan-hp-fill', t.hp / t.maxHp);
@@ -252,7 +350,10 @@
     }
   }
 
-  function updateStats({ stats, shift }) {
+  function updateStats({ stats, shift, isNewHighScore }) {
+    text('score', points(stats.score));
+    text('final-score', points(stats.score));
+    hide('high-score', !isNewHighScore);
     text('stat-shift', `${shift.shiftNumber} / ${shift.maxShifts}`);
     text('stat-time', clock(stats.timeSurvivedSec));
     text('stat-bots', stats.botsDestroyed);
@@ -270,6 +371,9 @@
     toggle('mute', 'off', s.muted);
     toggle('flash', 'damage', s.damageFlash);
     toggle('flash', 'heal', s.healFlash && !s.damageFlash);
+    updateController(s);
+    updateScores(s.topScores);
+    text('restart', mode === 'paused' ? 'RESTART' : prompt('[ENTER] RESTART'));
     if (mode === 'title') return;
 
     updatePhase(s);
@@ -287,9 +391,12 @@
     meter('stamina', s.stamina, s.maxStamina, 0.15);
     meter('fuel', s.power.fuel, s.power.maxFuel);
     meter('light', s.flashlightBattery, 100, 0.15);
-    text('m-light-label', s.flashlightOn ? 'LIGHT [F]' : 'LIGHT OFF');
+    text('m-light-label', s.flashlightOn ? prompt('LIGHT [F]') : 'LIGHT OFF');
     toggle('m-light', 'off', !s.flashlightOn);
-    for (const [key] of COUNTERS) text(`c-${key}`, s.resources[key]);
+    for (const [key, label] of COUNTERS) {
+      text(`c-${key}`, s.resources[key]);
+      text(`c-${key}-label`, prompt(label));
+    }
 
     for (const { slot, scrap, circuits } of SLOTS) {
       toggle(`slot-${slot}`, 'active', slot === s.activeSlot);
@@ -338,5 +445,6 @@
   );
   window.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  loadScores();
   post({ type: 'ready' });
 })();

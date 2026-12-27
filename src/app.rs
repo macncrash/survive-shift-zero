@@ -5,20 +5,22 @@
 //! and as IPC messages from the page; `Controls` merges the two.
 
 use crate::audio::AudioEngine;
+use crate::gamepad::{native::Pads, Gamepad};
 use crate::input::{recipes_json, Command, Controls, Key, UiMessage, WHEEL_STEP};
 use crate::render::Renderer;
+use crate::scores::{Leaderboard, ScoreFile};
 use crate::sim::{GameSim, InputState};
 use crate::types::{GameMode, HudSnapshot, RenderFrame};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 use wry::{Rect, WebView, WebViewBuilder};
@@ -26,6 +28,7 @@ use wry::{Rect, WebView, WebViewBuilder};
 const WINDOW_TITLE: &str = "SURVIVE // SHIFT ZERO — Rust WebGPU";
 const HUD_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const FPS_WINDOW: Duration = Duration::from_millis(500);
+const PAUSED_PAD_POLL: Duration = Duration::from_millis(33);
 /// Mouse motion right after a capture can include the jump to the window centre.
 const CAPTURE_SETTLE: Duration = Duration::from_millis(60);
 const MAX_FRAME_DT: f32 = 0.1;
@@ -84,12 +87,18 @@ fn key_from_winit(code: KeyCode) -> Option<Key> {
 
 pub fn run(assets_dir: &Path) -> Result<()> {
     let sim = GameSim::new(assets_dir)?;
+    let score_file = ScoreFile::in_home();
     let event_loop = EventLoop::<UiMessage>::with_user_event().build()?;
     let mut app = App {
         shell: None,
         sim,
         audio: AudioEngine::new(true),
         controls: Controls::default(),
+        pads: Pads::new(),
+        gamepad: Gamepad::default(),
+        focused: true,
+        scores: score_file.load(),
+        score_file,
         assets_dir: assets_dir.to_path_buf(),
         proxy: event_loop.create_proxy(),
         error: None,
@@ -104,6 +113,13 @@ struct App {
     sim: GameSim,
     audio: AudioEngine,
     controls: Controls,
+    pads: Pads,
+    gamepad: Gamepad,
+    /// The window or its HUD has the keyboard. Controllers report to every application, so
+    /// they are only listened to while it does.
+    focused: bool,
+    scores: Leaderboard,
+    score_file: ScoreFile,
     assets_dir: PathBuf,
     proxy: EventLoopProxy<UiMessage>,
     /// Fatal error to report once the event loop has exited.
@@ -265,6 +281,12 @@ impl Shell {
     }
 }
 
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 fn webview_bounds(window: &Window) -> Rect {
     Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
@@ -324,14 +346,31 @@ impl App {
         }
         let now = Instant::now();
 
+        self.pads.poll(&mut self.gamepad, self.focused);
+        let pre_mode = self.sim.mode();
+        let raw_dt = if pre_mode == GameMode::Paused {
+            0.0
+        } else {
+            shell.clock.tick(now)
+        };
+        if let Some(command) =
+            self.gamepad
+                .update(raw_dt, pre_mode, shell.active_slot, &mut self.controls)
+        {
+            command.apply(&mut self.sim, &mut self.controls);
+        }
+
         // Mode changes come from messages, keys and the simulation itself, so react to them
         // here, before stepping, where stale input can still be discarded.
         let mode = self.sim.mode();
         let dt = if mode == GameMode::Paused {
             shell.clock.suspend();
             0.0
-        } else {
+        } else if pre_mode == GameMode::Paused {
+            // Gamepad just resumed from pause: establish a clean clock baseline with dt = 0.
             shell.clock.tick(now)
+        } else {
+            raw_dt
         };
         let mode_changed = mode != shell.mode;
         if mode_changed {
@@ -343,6 +382,15 @@ impl App {
         for sound in self.sim.step(dt, self.controls.for_step(shell.active_slot)) {
             self.audio.play(sound);
         }
+        let strength = self.sim.take_rumble();
+        if let Some(rumble) = self.gamepad.rumble(dt, strength, &self.controls) {
+            self.pads.play(rumble);
+        }
+        if self.scores.observe(&self.sim, unix_time()) {
+            if let Err(e) = self.score_file.save(&self.scores) {
+                log::warn!("saving the high scores: {e:#}");
+            }
+        }
 
         let frame = self.sim.build_render_frame();
         shell.active_slot = frame.active_slot;
@@ -352,9 +400,12 @@ impl App {
         let hud_due = shell.last_hud.is_none_or(|at| now - at >= HUD_PERIOD);
         if shell.hud_ready && (hud_due || mode_changed || mode == GameMode::Paused) {
             shell.last_hud = Some(now);
-            let snapshot =
+            let mut snapshot =
                 self.sim
                     .build_hud_snapshot(shell.clock.fps, self.audio.is_muted(), &shell.backend);
+            self.gamepad.describe(&self.controls, &mut snapshot);
+            snapshot.top_scores = self.scores.entries().to_vec();
+            snapshot.is_new_high_score = self.scores.is_new_high_score();
             shell.update_hud(&snapshot);
         }
 
@@ -400,6 +451,13 @@ impl ApplicationHandler<UiMessage> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, message: UiMessage) {
+        if message.is_interaction() {
+            // On some systems focusing the HUD counts as the window losing focus.
+            self.focused = true;
+        }
+        if message.is_click() {
+            self.controls.pad_active = false;
+        }
         // The webview can become ready, resume or restart while the loop is idle.
         if let Some(shell) = self.shell.as_ref().filter(|s| s.mode == GameMode::Paused) {
             shell.window.request_redraw();
@@ -415,6 +473,7 @@ impl ApplicationHandler<UiMessage> for App {
             UiMessage::Resume => self.sim.resume_game(),
             UiMessage::Restart => self.restart(),
             UiMessage::Mute => self.command(Command::ToggleMute),
+            UiMessage::Scores { .. } => {} // only the browser build keeps scores in the page
             UiMessage::Slot { slot } => self.controls.input.select_slot = Some(slot),
             UiMessage::Keydown { code } => {
                 if let Some(key) = Key::from_dom(&code) {
@@ -440,7 +499,9 @@ impl ApplicationHandler<UiMessage> for App {
                     shell.resize(size);
                 }
             }
+            WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
+                self.focused = false;
                 self.controls.release_all();
                 self.sim.pause_game();
                 // Do not wait for the next frame: an occluded window may not get one.
@@ -488,6 +549,28 @@ impl ApplicationHandler<UiMessage> for App {
         });
         if let (true, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (looking, event) {
             self.controls.look(dx, dy);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // While paused, avoid rendering idle GPU frames, but still poll gamepads lightly
+        // so PlayStation Cross/Options can resume without touching mouse or keyboard.
+        let paused_visible = self
+            .shell
+            .as_ref()
+            .is_some_and(|s| s.mode == GameMode::Paused && !s.occluded && self.focused);
+        if paused_visible {
+            self.pads.poll(&mut self.gamepad, self.focused);
+            let slot = self.shell.as_ref().map_or(1, |s| s.active_slot);
+            if let Some(cmd) = self
+                .gamepad
+                .update(0.0, GameMode::Paused, slot, &mut self.controls)
+            {
+                self.command(cmd);
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + PAUSED_PAD_POLL));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
