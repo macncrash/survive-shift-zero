@@ -114,7 +114,7 @@ jobs:
   deploy-pages:
     name: Deploy Playable WebGPU Build to GitHub Pages
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [native-ci, webgpu-wasm]
+    needs: [webgpu-wasm]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
