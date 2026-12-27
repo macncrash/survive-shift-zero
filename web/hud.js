@@ -366,7 +366,7 @@
     setMode(s.mode);
     if (changed('cursor', cursorCaptured)) document.body.classList.toggle('cursor-free', !cursorCaptured);
     const backend = s.backend.split('\u00b7')[0].trim().toUpperCase(); // drop the GPU name
-    text('perf', `${s.fps} FPS \u2022 ${backend.includes('WEBGPU') ? backend : `WEBGPU ${backend}`}`);
+    text('perf', `${s.fps || '--'} FPS \u2022 ${backend.includes('WEBGPU') ? backend : `WEBGPU ${backend}`}`);
     text('mute', s.muted ? '[M] MUTED' : '[M] SOUND ON');
     toggle('mute', 'off', s.muted);
     toggle('flash', 'damage', s.damageFlash);
