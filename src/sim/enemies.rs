@@ -35,6 +35,8 @@ pub const EMP_RANGE: f32 = 9.0;
 const EMP_STANDOFF: f32 = 3.0;
 /// Extra flashlight battery used per second right beside a drone.
 const EMP_BATTERY_DRAIN: f32 = 3.0;
+/// Seconds clear of interference before the player is warned about it again.
+pub const EMP_ALERT_QUIET: f32 = 8.0;
 const EMP_COLOR: [f32; 3] = [0.75, 0.35, 1.0];
 /// Stalkers slip between the two rows of racks before they attack.
 pub const FLANK_AISLE: Vec3 = Vec3::new(0.0, 0.0, -19.5);
@@ -565,15 +567,19 @@ impl GameSim {
 
     /// Track EMP interference at the player: 0 out of range, 1 beside a drone.
     pub(super) fn update_emp(&mut self, dt: f32) {
-        let before = self.emp;
         let player = self.player.pos;
         self.emp = self
             .active_drones()
             .map(|p| (1.0 - flat_distance(p, player) / EMP_RANGE).max(0.0))
             .fold(0.0, f32::max);
-        if self.emp > 0.0 && before <= 0.0 {
-            self.sound(SoundEvent::EmpPulse);
-            self.toast("EMP INTERFERENCE: disruptor drone nearby", "warn");
+        if self.emp > 0.0 {
+            if self.emp_quiet <= 0.0 {
+                self.sound(SoundEvent::EmpPulse);
+                self.toast("EMP INTERFERENCE: disruptor drone nearby", "warn");
+            }
+            self.emp_quiet = EMP_ALERT_QUIET;
+        } else {
+            self.emp_quiet -= dt;
         }
         if self.player.flashlight_on {
             let drain = EMP_BATTERY_DRAIN * self.emp * dt;

@@ -1,6 +1,6 @@
 //! Tests for the Beta 0.4 bot archetypes and facility events.
 
-use super::enemies::{wave_composition, EMP_RANGE, FLANK_AISLE, MELT_DAMAGE, PACK_SIZE};
+use super::enemies::{wave_composition, EMP_ALERT_QUIET, EMP_RANGE, FLANK_AISLE, MELT_DAMAGE, PACK_SIZE};
 use super::factory::{CRYO_STUN, TURRET_MIN_CHARGE};
 use super::hazards::*;
 use super::tests::*;
@@ -27,6 +27,11 @@ fn hud(s: &GameSim) -> HudSnapshot {
 fn flashlight(s: &mut GameSim) -> f32 {
     let lights = s.build_render_frame().lights;
     lights.iter().find(|l| l.spot_cos > 0.0).expect("flashlight is on").intensity
+}
+
+/// Take the message on screen, if there is one starting with `prefix`.
+fn took_toast(s: &mut GameSim, prefix: &str) -> bool {
+    s.toast_msg.take().is_some_and(|(msg, _)| msg.text.starts_with(prefix))
 }
 
 // ---- EMP Disruptor Drone ---------------------------------------------------------------------
@@ -113,6 +118,27 @@ fn drone_flickers_the_flashlight_and_drains_its_battery() {
     s.enemies[0].pos = s.player.pos + Vec3::new(0.0, 0.0, -(EMP_RANGE + 6.0));
     run(&mut s, DT);
     assert!(!hud(&s).flashlight_jammed);
+}
+
+#[test]
+fn hovering_at_the_edge_of_emp_range_does_not_repeat_the_alert() {
+    let mut s = sandbox();
+    s.set_camera_pose([0.0, 1.72, 10.0], 0.0, 0.0);
+    s.spawn_enemy(BotKind::EmpDrone, Vec3::ZERO);
+    // One step with the drone just inside or outside its range; true if the alert played.
+    let step_at = |s: &mut GameSim, beyond: f32| {
+        s.enemies[0].pos = s.player.pos - Vec3::Z * (EMP_RANGE + beyond);
+        let pulse = run(s, DT).contains(&SoundEvent::EmpPulse);
+        assert_eq!(pulse, took_toast(s, "EMP INTERFERENCE"), "sound and message go together");
+        pulse
+    };
+    // Cross the edge every quarter second for ten seconds.
+    let alerts = (0..600).filter(|i| step_at(&mut s, if i / 15 % 2 == 0 { -0.5 } else { 0.5 })).count();
+    assert_eq!(alerts, 1);
+    // Once the player has been clear for a while, a new approach is news again.
+    let clear = (EMP_ALERT_QUIET / DT) as usize + 2;
+    assert!(!(0..clear).any(|_| step_at(&mut s, 5.0)));
+    assert!(step_at(&mut s, -0.5));
 }
 
 // ---- Arc Welder Stalker ----------------------------------------------------------------------
@@ -379,6 +405,29 @@ fn coolant_takes_away_the_players_grip() {
 }
 
 #[test]
+fn slick_floor_is_announced_once_per_rupture() {
+    let mut s = sandbox();
+    let at = PIPES[0];
+    let hop = InputState { jump: true, ..Default::default() };
+    for rupture in 1..=2 {
+        s.set_camera_pose([at.x + 3.0, EYE_HEIGHT, at.z + 3.0], 0.0, 0.0);
+        s.start_rupture(at);
+        s.hazards.rupture = Some(Rupture { at, age: RUPTURE_WARNING + 5.0 });
+        let (mut notices, mut landings, mut airborne) = (0, 0, false);
+        for _ in 0..(6.0 / DT) as usize {
+            run_with(&mut s, DT, &hop);
+            notices += took_toast(&mut s, "SLICK FLOOR") as u32;
+            let up = s.player.feet() > 0.1;
+            landings += (airborne && !up) as u32;
+            airborne = up;
+        }
+        assert!(s.hazards.slick_at(s.player.pos), "still on the spill");
+        assert!(landings >= 3, "landed {landings} times");
+        assert_eq!(notices, 1, "rupture {rupture}, {landings} landings");
+    }
+}
+
+#[test]
 fn coolant_jet_hurts_the_player_and_freezes_bots() {
     let mut s = sandbox();
     let at = PIPES[0];
@@ -545,7 +594,7 @@ fn replay(seed: u64) -> Vec<Vec<u32>> {
             s.build_render_frame();
         }
         if step % 30 == 0 {
-            let mut row = vec![s.stats().score, s.enemies.len() as u32, s.hazards.on_coolant.into()];
+            let mut row = vec![s.stats().score, s.enemies.len() as u32, s.hazards.slick_told.into()];
             let p = s.player.pos;
             let mut floats = vec![p.x, p.y, p.z, s.power.fuel, s.player.flashlight_battery, s.beacon];
             for e in &s.enemies {

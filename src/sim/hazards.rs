@@ -94,8 +94,8 @@ pub struct Hazards {
     countdown: f32,
     pub rupture: Option<Rupture>,
     pub surge: Option<Surge>,
-    /// Standing on coolant as of the last step.
-    pub on_coolant: bool,
+    /// The player has been told about the current spill underfoot.
+    pub slick_told: bool,
     hurt_cd: f32,
     puff_cd: f32,
 }
@@ -106,7 +106,7 @@ impl Hazards {
             countdown: FIRST_DELAY,
             rupture: None,
             surge: None,
-            on_coolant: false,
+            slick_told: false,
             hurt_cd: 0.0,
             puff_cd: 0.0,
         }
@@ -174,6 +174,7 @@ impl GameSim {
 
     pub(super) fn start_rupture(&mut self, at: Vec3) {
         self.hazards.rupture = Some(Rupture { at, age: 0.0 });
+        self.hazards.slick_told = false;
         self.sound_at(SoundEvent::PipeBurst, at);
         self.toast(format!("COOLANT PIPE FAILING: {}", zone_name(at.x, at.z)), "warn");
     }
@@ -199,10 +200,10 @@ impl GameSim {
         // Only feet on the floor slip; jumping or standing on a crate is safe.
         let p = self.player.pos;
         let slick = self.hazards.slick_at(p) && self.player.feet() < 0.1;
-        if slick && !self.hazards.on_coolant {
+        if slick && !self.hazards.slick_told {
+            self.hazards.slick_told = true;
             self.toast("SLICK FLOOR: no grip on coolant", "warn");
         }
-        self.hazards.on_coolant = slick;
 
         for bot in &mut self.enemies {
             if self.hazards.jet_at(bot.pos) {

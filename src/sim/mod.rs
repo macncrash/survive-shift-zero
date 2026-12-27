@@ -205,6 +205,8 @@ pub struct GameSim {
     hazards: Hazards,
     /// EMP interference at the player, 0..=1.
     emp: f32,
+    /// Seconds clear of interference left before the EMP alert may play again.
+    emp_quiet: f32,
     resources: Resources,
     beacon: f32,
     stats: GameStats,
@@ -274,6 +276,7 @@ impl GameSim {
             power: PowerGrid::new(),
             hazards: Hazards::new(),
             emp: 0.0,
+            emp_quiet: 0.0,
             resources: Resources {
                 scrap: 60,
                 circuits: 20,
