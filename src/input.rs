@@ -22,6 +22,10 @@ pub enum UiMessage {
     Resume,
     Restart,
     Mute,
+    /// The browser's saved leaderboard, as `scores::Leaderboard::to_json` wrote it.
+    Scores {
+        json: String,
+    },
     Slot {
         slot: u8,
     },
@@ -41,6 +45,19 @@ pub enum UiMessage {
         #[serde(rename = "deltaY")]
         delta_y: f32,
     },
+}
+
+impl UiMessage {
+    /// A HUD button was clicked.
+    pub fn is_click(&self) -> bool {
+        use UiMessage::*;
+        matches!(self, Play | Resume | Restart | Mute | Slot { .. })
+    }
+
+    /// The player did something in the page, so it has their attention.
+    pub fn is_interaction(&self) -> bool {
+        self.is_click() || matches!(self, UiMessage::Keydown { .. } | UiMessage::Mousedown { .. })
+    }
 }
 
 /// Build costs for the hotbar, read by web/hud.js as `window.__RECIPES__`.
@@ -153,8 +170,20 @@ impl Command {
     }
 }
 
-/// Folds native and web input into one `InputState`. A press reported by both sources counts
-/// once because only the transition from released to held produces an edge.
+/// Held controller state. Presses arrive through `Controls`' other methods.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PadHeld {
+    /// Movement, right and forward.
+    pub move_axes: (f32, f32),
+    /// Look rate, right and up.
+    pub look_axes: (f32, f32),
+    pub sprint: bool,
+    pub jump: bool,
+    pub primary: bool,
+}
+
+/// Folds native, web and controller input into one `InputState`. A press reported by both
+/// sources counts once because only the transition from released to held produces an edge.
 #[derive(Default)]
 pub struct Controls {
     pub input: InputState,
@@ -162,6 +191,9 @@ pub struct Controls {
     primary_held: bool,
     secondary_held: bool,
     wheel: f32,
+    pad: PadHeld,
+    /// The controller was used more recently than the keyboard and mouse.
+    pub pad_active: bool,
 }
 
 impl Controls {
@@ -171,6 +203,7 @@ impl Controls {
             self.release_all();
             return None;
         }
+        self.pad_active &= !down;
         let pressed = if down {
             self.keys.insert(key)
         } else {
@@ -183,8 +216,8 @@ impl Controls {
         self.input.back = held(&[Key::KeyS, Key::ArrowDown]);
         self.input.left = held(&[Key::KeyA, Key::ArrowLeft]);
         self.input.right = held(&[Key::KeyD, Key::ArrowRight]);
-        self.input.sprint = held(&[Key::ShiftLeft, Key::ShiftRight]);
-        self.input.jump = held(&[Key::Space]);
+        self.input.sprint = self.pad.sprint || held(&[Key::ShiftLeft, Key::ShiftRight]);
+        self.input.jump = self.pad.jump || held(&[Key::Space]);
 
         if !pressed {
             return None;
@@ -210,17 +243,34 @@ impl Controls {
         None
     }
 
+    /// Set the controller's held state; the keyboard and mouse keep theirs.
+    pub fn set_pad(&mut self, pad: PadHeld) {
+        self.input.primary_pressed |= pad.primary && !self.pad.primary;
+        self.pad = pad;
+        (self.input.move_x, self.input.move_z) = pad.move_axes;
+        (self.input.look_x, self.input.look_y) = pad.look_axes;
+        let held = |options: &[Key]| options.iter().any(|k| self.keys.contains(k));
+        self.input.sprint = pad.sprint || held(&[Key::ShiftLeft, Key::ShiftRight]);
+        self.input.jump = pad.jump || held(&[Key::Space]);
+    }
+
     pub fn primary(&mut self, down: bool) {
+        self.pad_active &= !down;
         self.input.primary_pressed |= down && !self.primary_held;
         self.primary_held = down;
     }
 
     pub fn secondary(&mut self, down: bool) {
+        self.pad_active &= !down;
         self.input.secondary_pressed |= down && !self.secondary_held;
         self.secondary_held = down;
     }
 
     pub fn look(&mut self, dx: f64, dy: f64) {
+        // A rumbling controller can nudge a mouse on the same desk by a pixel or two.
+        if dx.abs() + dy.abs() >= 3.0 {
+            self.pad_active = false;
+        }
         self.input.mouse_dx += dx as f32;
         self.input.mouse_dy += dy as f32;
     }
@@ -229,25 +279,34 @@ impl Controls {
     pub fn scroll(&mut self, delta: f32, active_slot: u8) {
         self.wheel += delta;
         if self.wheel.abs() >= WHEEL_STEP {
-            let from = self.input.select_slot.unwrap_or(active_slot);
-            self.input.select_slot = Some(match (self.wheel > 0.0, from) {
-                (true, 8..) => 1,
-                (true, slot) => slot + 1,
-                (false, ..=1) => 8,
-                (false, slot) => slot - 1,
-            });
+            self.pad_active = false;
+            self.step_slot(self.wheel > 0.0, active_slot);
             self.wheel = 0.0;
         }
     }
 
+    /// Select the next or previous hotbar slot, wrapping around.
+    pub fn step_slot(&mut self, next: bool, active_slot: u8) {
+        let from = self.input.select_slot.unwrap_or(active_slot);
+        self.input.select_slot = Some(match (next, from) {
+            (true, 8..) => 1,
+            (true, slot) => slot + 1,
+            (false, ..=1) => 8,
+            (false, slot) => slot - 1,
+        });
+    }
+
     /// Input for the next step. The drill keeps firing for as long as the button is held.
     pub fn for_step(&mut self, active_slot: u8) -> &mut InputState {
-        self.input.primary_pressed |= self.primary_held && active_slot == DRILL_SLOT;
+        self.input.primary_pressed |= (self.primary_held || self.pad.primary) && active_slot == DRILL_SLOT;
         &mut self.input
     }
 
     pub fn release_all(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            pad_active: self.pad_active,
+            ..Self::default()
+        };
     }
 }
 
@@ -264,6 +323,7 @@ mod tests {
             r#"{"type":"resume"}"#,
             r#"{"type":"restart"}"#,
             r#"{"type":"mute"}"#,
+            r#"{"type":"scores","json":"[]"}"#,
             r#"{"type":"slot","slot":7}"#,
             r#"{"type":"keydown","code":"KeyW"}"#,
             r#"{"type":"keyup","code":"KeyW"}"#,

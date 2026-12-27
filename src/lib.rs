@@ -3,8 +3,10 @@
 //! The simulation, renderer and input handling are shared. `app` hosts them in a native
 //! window and `web_app` on a browser canvas.
 
+pub mod gamepad;
 pub mod input;
 pub mod render;
+pub mod scores;
 pub mod sim;
 pub mod types;
 

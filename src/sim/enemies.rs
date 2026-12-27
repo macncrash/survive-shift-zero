@@ -497,7 +497,7 @@ impl GameSim {
             self.damage_player(hits_on_player);
         }
         for (id, damage, from) in hits_on_world {
-            self.sound(SoundEvent::MetalHit { heavy: damage > 20.0 });
+            self.sound_at(SoundEvent::MetalHit { heavy: damage > 20.0 }, from);
             self.particle(from, ParticleEventKind::Hit, [1.0, 0.7, 0.3]);
             self.damage_entity(id, damage);
             if self.mode != GameMode::Playing {

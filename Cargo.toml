@@ -1,6 +1,6 @@
 [package]
 name = "survive"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "SURVIVE // SHIFT ZERO — Pure Rust WebGPU (wgpu) + Captured Web UI Factory Survival Game using NVIDIA SimReady 3D Assets"
 
@@ -30,6 +30,7 @@ raw-window-handle = "0.6"
 pollster = "0.4"
 cpal = "0.15"
 env_logger = "0.11"
+gilrs = "0.11"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "24.0", default-features = false, features = ["webgpu", "wgsl"] }

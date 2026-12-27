@@ -15,6 +15,7 @@
       <div class="panel" id="phase">
         <div class="row"><b id="shift-label"></b><span class="mono"><span id="phase-clock"></span> <span id="phase-timer"></span></span></div>
         <div id="phase-label"></div>
+        <div class="row mono" id="score-row"><span>SCORE</span><b id="score"></b></div>
         <div id="zone" class="mono"></div>
       </div>
       <div class="panel" id="radar-panel"><canvas id="radar"></canvas></div>
@@ -60,8 +61,8 @@
       <div class="badge mono">RUST + WEBGPU &bull; 26 NVIDIA SIMREADY ASSETS (CC-BY-4.0)</div>
       <h1>SURVIVE<small>// SHIFT ZERO</small></h1>
       <p>Assembly Plant #9 has gone dark and its machines have turned. Keep the generator fed, fortify the floor, and charge the extraction beacon before the last shift ends.</p>
-      <button class="primary" data-action="play">ENTER FACTORY FLOOR</button>
-      <dl id="controls" class="mono">
+      <button class="primary" data-action="play"><span class="pad-only confirm"></span>ENTER FACTORY FLOOR</button>
+      <dl id="controls" class="legend mono">
         <dt>WASD</dt><dd>Move</dd>            <dt>LMB</dt><dd>Strike / place</dd>
         <dt>SHIFT</dt><dd>Sprint</dd>         <dt>RMB</dt><dd>Rotate / recycle</dd>
         <dt>SPACE</dt><dd>Jump</dd>           <dt>R</dt><dd>Rotate hologram</dd>
@@ -69,13 +70,22 @@
         <dt>F</dt><dd>Flashlight</dd>         <dt>Q</dt><dd>Use medkit</dd>
         <dt>M</dt><dd>Mute</dd>               <dt>ESC</dt><dd>Pause</dd>
       </dl>
+      <dl class="legend pad-legend mono"></dl>
     </div>
+    <section class="panel" id="scores" aria-labelledby="scores-title">
+      <h2 id="scores-title">TOP SHIFT SCORES</h2>
+      <ol id="score-list" class="mono"></ol>
+    </section>
   </main>
 
   <main id="modal">
     <div class="panel" id="dialog" role="dialog" aria-labelledby="modal-title">
       <h2 id="modal-title"></h2>
       <p id="modal-text"></p>
+      <div id="final">
+        <div class="row"><span>FINAL SCORE</span><b id="final-score"></b></div>
+        <div id="high-score">&#9733; NEW HIGH SCORE &#9733;</div>
+      </div>
       <dl class="mono">
         <dt>SHIFT REACHED</dt><dd id="stat-shift"></dd>
         <dt>TIME SURVIVED</dt><dd id="stat-time"></dd>
@@ -84,13 +94,17 @@
         <dt>ITEMS SALVAGED</dt><dd id="stat-salvaged"></dd>
       </dl>
       <div id="modal-actions">
-        <button class="primary" id="resume" data-action="resume">RESUME SHIFT</button>
+        <button class="primary" id="resume" data-action="resume"><span class="pad-only confirm"></span>RESUME SHIFT</button>
         <button id="restart" data-action="restart">RESTART</button>
       </div>
+      <dl class="legend pad-legend mono"></dl>
     </div>
   </main>
 
+  <div class="panel" id="pad-toast" role="status"></div>
+
   <div id="system">
+    <span class="panel mono" id="pad-badge" hidden></span>
     <span class="panel mono" id="perf">-- FPS</span>
     <button class="panel mono" id="mute" data-action="mute" aria-label="Toggle audio">[M] SOUND ON</button>
   </div>
