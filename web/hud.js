@@ -190,6 +190,10 @@
   const BLIPS = {
     enemy: ['#ef4444', 2.5],
     heavy: ['#ef4444', 4.5],
+    drone: ['#c084fc', 3.5],
+    stalker: ['#e0f2fe', 3.5],
+    rover: ['#facc15', 2],
+    hazard: ['#22d3ee', 6],
     turret: ['#38bdf8', 3],
     generator: ['#4ade80', 3.5],
     dock: ['#fb923c', 3],
@@ -330,6 +334,17 @@
     variant('grid-pill', cls, ['warn', 'danger']);
   }
 
+  function updateHazards(hazards) {
+    for (const i of [0, 1]) {
+      const h = hazards[i];
+      hide(`hazard-${i}`, !h);
+      if (!h) continue;
+      text(`hazard-${i}-label`, h.label);
+      text(`hazard-${i}-time`, `${Math.ceil(h.seconds)}s`);
+      variant(`hazard-${i}`, h.type, ['warn', 'danger', 'good']);
+    }
+  }
+
   function updateScanner(t) {
     toggle('scanner', 'on', t);
     text('prompt-main', t ? prompt(t.prompt) : '');
@@ -378,6 +393,7 @@
 
     updatePhase(s);
     updatePower(s);
+    updateHazards(s.hazards);
     updateScanner(s.scanned);
     updateStats(s);
 
@@ -391,7 +407,8 @@
     meter('stamina', s.stamina, s.maxStamina, 0.15);
     meter('fuel', s.power.fuel, s.power.maxFuel);
     meter('light', s.flashlightBattery, 100, 0.15);
-    text('m-light-label', s.flashlightOn ? prompt('LIGHT [F]') : 'LIGHT OFF');
+    text('m-light-label', s.flashlightJammed ? 'EMP JAM' : s.flashlightOn ? prompt('LIGHT [F]') : 'LIGHT OFF');
+    toggle('m-light', 'jammed', s.flashlightJammed);
     toggle('m-light', 'off', !s.flashlightOn);
     for (const [key, label] of COUNTERS) {
       text(`c-${key}`, s.resources[key]);

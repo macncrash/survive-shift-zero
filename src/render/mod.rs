@@ -200,6 +200,8 @@ enum ModelRef {
     Asset(AssetKey),
     EmitterBody,
     EmitterGlow,
+    Block,
+    Puddle,
 }
 
 /// A run of consecutive instances of one model.
@@ -283,6 +285,8 @@ pub struct Renderer {
     world: GpuModel,
     emitter_body: GpuModel,
     emitter_glow: GpuModel,
+    block: GpuModel,
+    puddle: GpuModel,
     fx: FxSystem,
     time: f32,
 }
@@ -522,6 +526,20 @@ impl Renderer {
             emissive: [0.15, 1.7, 2.3],
             ..Default::default()
         });
+        let block = uploader.cube(CpuMaterial {
+            metallic: 0.2,
+            roughness: 0.5,
+            ..Default::default()
+        });
+        let puddle = uploader.flat(
+            world_geo::unit_disc(),
+            Vec3::new(2.0, 0.0, 2.0),
+            CpuMaterial {
+                base_color: [0.03, 0.2, 0.26, 1.0],
+                roughness: 0.1,
+                ..Default::default()
+            },
+        );
         let pipelines = create_pipelines(
             device,
             format,
@@ -549,6 +567,8 @@ impl Renderer {
             world,
             emitter_body,
             emitter_glow,
+            block,
+            puddle,
             fx: FxSystem::new(),
             time: 0.0,
         };
@@ -689,7 +709,8 @@ impl Renderer {
             .with_context(|| format!("writing {}", out_path.display()))
     }
 
-    fn advance(&mut self, frame: &RenderFrame, dt: f32) {
+    /// Move particles and beams along without drawing the frame.
+    pub fn advance(&mut self, frame: &RenderFrame, dt: f32) {
         self.time += dt;
         self.fx.spawn(&frame.new_particles, &frame.new_beams);
         self.fx.step(dt.clamp(0.0, 0.1));
@@ -748,6 +769,34 @@ impl Renderer {
                 let model = ModelRef::Asset(key);
                 push_batch(&mut d.instances, &mut d.scene, model, translucent, items);
             }
+        }
+
+        if let Some((center, radius)) = frame.puddle {
+            // A thin outer film around the deep part softens the edge.
+            let layers = [(1.0, 0.35, 0.014), (0.93, 0.75, 0.018)].map(|(scale, alpha, y)| InstanceRaw {
+                model: Mat4::from_translation(Vec3::new(center[0], y, center[2]))
+                    * Mat4::from_scale(Vec3::new(radius * scale, 1.0, radius * scale)),
+                tint: [1.0, 1.0, 1.0, alpha],
+                emissive_mr: [0.0, 0.04, 0.06, 0.0],
+            });
+            push_batch(&mut d.instances, &mut d.scene, ModelRef::Puddle, true, layers);
+        }
+        for translucent in [false, true] {
+            let items = frame
+                .blocks
+                .iter()
+                .filter(|b| (b.color[3] < 0.999) == translucent)
+                .filter(|b| view.sees(Vec3::from(b.center), Vec3::from(b.size).length() * 0.5))
+                .map(|b| InstanceRaw {
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::from(b.size),
+                        Quat::from_rotation_y(b.rot_y),
+                        Vec3::from(b.center),
+                    ),
+                    tint: b.color,
+                    emissive_mr: [b.emissive[0], b.emissive[1], b.emissive[2], 0.0],
+                });
+            push_batch(&mut d.instances, &mut d.scene, ModelRef::Block, translucent, items);
         }
 
         if let Some(g) = &frame.ghost {
@@ -1013,6 +1062,8 @@ impl Renderer {
             ModelRef::Asset(key) => &self.assets[&key],
             ModelRef::EmitterBody => &self.emitter_body,
             ModelRef::EmitterGlow => &self.emitter_glow,
+            ModelRef::Block => &self.block,
+            ModelRef::Puddle => &self.puddle,
         }
     }
 
@@ -1296,12 +1347,17 @@ impl Uploader {
     }
 
     fn cube(&self, material: CpuMaterial) -> GpuModel {
-        let (vertices, indices) = world_geo::unit_cube();
+        self.flat(world_geo::unit_cube(), Vec3::ONE, material)
+    }
+
+    /// Model with one untextured material.
+    fn flat(&self, mesh: (Vec<Vertex>, Vec<u32>), size: Vec3, material: CpuMaterial) -> GpuModel {
+        let (vertices, indices) = mesh;
         let white = || self.white.clone();
         let maps = [white(), white(), white(), self.flat_normal.clone()];
         GpuModel {
             submeshes: vec![self.submesh(&vertices, &indices, &material, &maps)],
-            size: Vec3::ONE,
+            size,
         }
     }
 
@@ -1588,6 +1644,8 @@ impl FxSystem {
                 ParticleEventKind::Explosion => self.explosion(at, color),
                 ParticleEventKind::Cryo => self.cryo(at, color),
                 ParticleEventKind::Build => self.build_burst(at, color),
+                ParticleEventKind::Steam => self.steam(at, color),
+                ParticleEventKind::Fire => self.fire(at, color),
             }
         }
         for b in beams {
@@ -1710,6 +1768,50 @@ impl FxSystem {
                 streak: 0.0,
                 age: 0.0,
                 life: self.rng.gen_range(0.8..2.0),
+            };
+            self.particles.push(p);
+        }
+    }
+
+    fn steam(&mut self, at: Vec3, color: Vec3) {
+        for _ in 0..4 {
+            let mut dir = self.direction();
+            dir.y = dir.y.abs() * 0.4;
+            let p = Particle {
+                pos: at + dir * 0.15,
+                vel: dir * self.rng.gen_range(0.8..2.6),
+                color: color * 0.6,
+                kind: FX_MIST,
+                alpha: 0.14,
+                size: self.rng.gen_range(0.2..0.45),
+                growth: 0.7,
+                lift: 0.1,
+                drag: 1.4,
+                streak: 0.0,
+                age: 0.0,
+                life: self.rng.gen_range(0.7..1.5),
+            };
+            self.particles.push(p);
+        }
+    }
+
+    fn fire(&mut self, at: Vec3, color: Vec3) {
+        for i in 0..6 {
+            let smoke = i == 0;
+            let spread = self.direction() * Vec3::new(0.3, 0.45, 0.3);
+            let p = Particle {
+                pos: at + spread,
+                vel: Vec3::Y * self.rng.gen_range(0.5..1.5),
+                color: if smoke { Vec3::splat(0.03) } else { color },
+                kind: if smoke { FX_MIST } else { FX_GLOW },
+                alpha: if smoke { 0.3 } else { 0.55 },
+                size: self.rng.gen_range(0.12..0.28),
+                growth: if smoke { 0.5 } else { -0.15 },
+                lift: 1.2,
+                drag: 0.8,
+                streak: 0.0,
+                age: 0.0,
+                life: if smoke { 1.8 } else { self.rng.gen_range(0.3..0.7) },
             };
             self.particles.push(p);
         }

@@ -2,17 +2,22 @@
 //!
 //! `GameSim::step` advances the world; `build_render_frame` and `build_hud_snapshot` describe
 //! it to the renderer and the web HUD. The floor lives in `world`, power and machines in
-//! `factory`, and bots plus the wave director in `enemies`.
+//! `factory`, bots plus the wave director in `enemies`, and facility events in `hazards`.
 
 mod enemies;
 mod factory;
+mod hazards;
+mod parts;
+#[cfg(test)]
+mod threat_tests;
 mod world;
 
 use crate::types::*;
 use anyhow::{ensure, Context, Result};
 use enemies::{flat_distance, Director, Enemy, Navigation, MAX_SHIFTS};
-use factory::{conveyor_cargo_pose, conveyor_progress, PowerGrid, MAX_FUEL};
+use factory::{conveyor_cargo_pose, conveyor_progress, PowerGrid, MAX_FUEL, TURRET_MIN_CHARGE};
 use glam::{Vec2, Vec3};
+use hazards::{Hazards, Surge};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use world::{ray_aabb, Entity, World};
@@ -49,6 +54,8 @@ const SIREN_DURATION: f32 = 11.0;
 const SIREN_COOLDOWN: f32 = 35.0;
 const VENDING_COOLDOWN: f32 = 20.0;
 const BATTERY_BEACON: f32 = 8.0;
+/// How quickly feet find their grip on coolant, per second.
+const SLICK_GRIP: f32 = 1.3;
 
 const MAX_STEP: f32 = 0.25;
 const SUBSTEP: f32 = 1.0 / 60.0;
@@ -107,6 +114,8 @@ struct Player {
     yaw: f32,
     pitch: f32,
     vel_y: f32,
+    /// Horizontal velocity, carried over from step to step only on a slick floor.
+    slide: Vec2,
     hp: f32,
     stamina: f32,
     /// Sprinting stays locked out until stamina recovers.
@@ -125,6 +134,7 @@ impl Player {
             yaw: 0.0,
             pitch: 0.0,
             vel_y: 0.0,
+            slide: Vec2::ZERO,
             hp: PLAYER_MAX_HP,
             stamina: PLAYER_MAX_STAMINA,
             winded: false,
@@ -153,10 +163,21 @@ fn rumble_strength(event: SoundEvent) -> f32 {
         SoundEvent::Explosion => 1.0,
         SoundEvent::PlayerHurt => 0.8,
         SoundEvent::MetalHit { heavy: true } => 0.55,
+        SoundEvent::PipeBurst | SoundEvent::GridSurge => 0.6,
         SoundEvent::Build => 0.4,
+        SoundEvent::ArcWeld => 0.35,
         SoundEvent::TurretZap => 0.3,
         SoundEvent::MetalHit { heavy: false } => 0.25,
         _ => 0.0,
+    }
+}
+
+/// Tests always play the same run.
+fn new_seed() -> u64 {
+    if cfg!(test) {
+        7
+    } else {
+        rand::random()
     }
 }
 
@@ -171,6 +192,8 @@ struct Aim {
 pub struct GameSim {
     manifest: SimReadyManifest,
     mode: GameMode,
+    /// Every random outcome of the run follows from this and the input.
+    seed: u64,
     rng: StdRng,
     time: f32,
     world: World,
@@ -179,6 +202,11 @@ pub struct GameSim {
     nav: Navigation,
     director: Director,
     power: PowerGrid,
+    hazards: Hazards,
+    /// EMP interference at the player, 0..=1.
+    emp: f32,
+    /// Seconds clear of interference left before the EMP alert may play again.
+    emp_quiet: f32,
     resources: Resources,
     beacon: f32,
     stats: GameStats,
@@ -230,26 +258,25 @@ impl GameSim {
                 meta.dimensions
             );
         }
-        Ok(Self::fresh(manifest, GameMode::Title))
+        Ok(Self::fresh(manifest, GameMode::Title, new_seed()))
     }
 
-    fn fresh(manifest: SimReadyManifest, mode: GameMode) -> Self {
-        let rng = if cfg!(test) {
-            StdRng::seed_from_u64(7)
-        } else {
-            StdRng::from_entropy()
-        };
+    fn fresh(manifest: SimReadyManifest, mode: GameMode, seed: u64) -> Self {
         GameSim {
             world: World::new(&manifest),
             manifest,
             mode,
-            rng,
+            seed,
+            rng: StdRng::seed_from_u64(seed),
             time: 0.0,
             player: Player::new(),
             enemies: Vec::new(),
             nav: Navigation::default(),
             director: Director::new(),
             power: PowerGrid::new(),
+            hazards: Hazards::new(),
+            emp: 0.0,
+            emp_quiet: 0.0,
             resources: Resources {
                 scrap: 60,
                 circuits: 20,
@@ -260,6 +287,7 @@ impl GameSim {
             beacon: 0.0,
             stats: GameStats {
                 bots_destroyed: 0,
+                bot_points: 0,
                 structures_built: 0,
                 items_salvaged: 0,
                 time_survived_sec: 0.0,
@@ -315,7 +343,17 @@ impl GameSim {
     }
 
     pub fn restart_game(&mut self) {
-        *self = Self::fresh(self.manifest.clone(), GameMode::Playing);
+        *self = Self::fresh(self.manifest.clone(), GameMode::Playing, new_seed());
+    }
+
+    /// Start over in the current mode with a chosen seed. The same seed, input and step
+    /// lengths always play out the same way.
+    pub fn reseed(&mut self, seed: u64) {
+        *self = Self::fresh(self.manifest.clone(), self.mode, seed);
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// Choose a tool (1 sledge, 2 drill) or buildable (3..=8). Other slots are ignored.
@@ -331,6 +369,11 @@ impl GameSim {
     /// Drop a bot at a clear spot roughly 6m in front of the player.
     #[allow(dead_code)] // capture and test helper
     pub fn spawn_test_bot(&mut self, heavy: bool) {
+        self.spawn_test_kind(if heavy { BotKind::Heavy } else { BotKind::Scout });
+    }
+
+    /// Like `spawn_test_bot`, for any archetype. Stalkers skip their detour.
+    pub fn spawn_test_kind(&mut self, kind: BotKind) {
         let forward = view_dir(self.player.yaw, 0.0);
         let side = Vec3::new(-forward.z, 0.0, forward.x);
         let base = Vec3::new(self.player.pos.x, 0.0, self.player.pos.z);
@@ -342,7 +385,26 @@ impl GameSim {
                     && self.enemies.iter().all(|e| flat_distance(e.pos, *p) > 1.5)
             })
             .unwrap_or(base + forward * 3.0);
-        self.spawn_enemy(heavy, spot);
+        self.spawn_enemy(kind, spot);
+        if let Some(e) = self.enemies.last_mut() {
+            e.flanking = false;
+        }
+    }
+
+    /// Demo/capture helper: burst the coolant pipe nearest to the player.
+    pub fn trigger_demo_rupture(&mut self) {
+        let player = self.player.pos;
+        let nearest = hazards::PIPES
+            .into_iter()
+            .min_by(|a, b| flat_distance(*a, player).total_cmp(&flat_distance(*b, player)));
+        if let Some(at) = nearest {
+            self.start_rupture(at);
+        }
+    }
+
+    /// Demo/capture helper: send a surge into the grid.
+    pub fn trigger_demo_surge(&mut self) {
+        self.start_surge();
     }
 
     /// Place the player camera. The pose is held until movement input arrives. Only visible
@@ -415,12 +477,16 @@ impl GameSim {
         self.siren_timer = (self.siren_timer - dt).max(0.0);
         self.action_cd = (self.action_cd - dt).max(0.0);
         self.queued_swing = (self.queued_swing - dt).max(0.0);
+        self.update_emp(dt);
         self.move_player(dt, input);
         self.collect_pickups();
         self.update_power(dt);
         self.update_machines(dt);
         self.update_hazards(dt);
-        self.update_enemies(dt);
+        self.update_events(dt);
+        if self.mode == GameMode::Playing {
+            self.update_enemies(dt);
+        }
         if self.mode == GameMode::Playing {
             self.update_director(dt);
         }
@@ -526,9 +592,17 @@ impl GameSim {
         let speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
         let before = Vec2::new(p.pos.x, p.pos.z);
         let feet = p.feet();
+        let slick = feet < 0.1 && self.hazards.slick_at(p.pos);
+        let velocity = if slick {
+            p.slide.lerp(wish * speed, 1.0 - (-SLICK_GRIP * dt).exp())
+        } else {
+            wish * speed
+        };
         let after = self
             .world
-            .resolve_circle(before + wish * speed * dt, PLAYER_RADIUS, feet, PLAYER_HEIGHT);
+            .resolve_circle(before + velocity * dt, PLAYER_RADIUS, feet, PLAYER_HEIGHT);
+        // Sliding into something takes the speed out of the slide.
+        p.slide = ((after - before) / dt).clamp_length_max(velocity.length());
         p.pos.x = after.x;
         p.pos.z = after.y;
 
@@ -660,6 +734,7 @@ impl GameSim {
         let (id, kind, cooldown) = (e.id, e.kind, e.cooldown);
         match kind {
             EntityKind::GeneratorMain => self.service_generator(),
+            EntityKind::Breaker if self.hazards.on_fire() => self.smother_fire(),
             EntityKind::Breaker => self.reset_breaker(),
             EntityKind::Siren if cooldown > 0.0 => {
                 self.toast(format!("Siren recharging: {cooldown:.0}s"), "warn");
@@ -1017,6 +1092,12 @@ impl GameSim {
             wave_active: self.director.phase == ShiftPhase::Wave,
             siren_active: self.siren_timer > 0.0,
             instances: self.render_instances(),
+            blocks: self.render_blocks(),
+            puddle: self
+                .hazards
+                .rupture
+                .filter(|r| r.radius() > 0.0)
+                .map(|r| (r.at.to_array(), r.radius())),
             lights: self.render_lights(camera, yaw, pitch),
             ghost,
             hp_bars: self.render_hp_bars(),
@@ -1034,6 +1115,7 @@ impl GameSim {
             let mut emissive = match e.kind {
                 EntityKind::ChargerDock => [0.55 + 0.35 * pulse, 0.04, 0.03],
                 EntityKind::Siren if self.siren_timer > 0.0 => [1.2 * pulse, 0.08, 0.04],
+                EntityKind::Breaker if self.hazards.on_fire() => [2.0 + 1.5 * pulse, 0.6, 0.05],
                 EntityKind::Breaker if self.power.tripped => [0.8 * pulse, 0.1, 0.0],
                 EntityKind::Breaker | EntityKind::GeneratorMain if online => [0.03, 0.08, 0.05],
                 EntityKind::Vending if online => [0.10, 0.09, 0.07],
@@ -1044,6 +1126,9 @@ impl GameSim {
                 EntityKind::PickupScrap => [0.14 * pulse, 0.10 * pulse, 0.02],
                 EntityKind::BuiltStructure if running => match e.asset {
                     AssetKey::Floodlight => [0.9, 0.75, 0.45],
+                    AssetKey::Turret if e.built.as_ref().is_some_and(|b| b.charge < TURRET_MIN_CHARGE) => {
+                        [0.5 * pulse, 0.12 * pulse, 0.7 * pulse]
+                    }
                     AssetKey::Turret => [0.05, 0.16, 0.28],
                     AssetKey::Fabricator => [0.16, 0.09, 0.02],
                     _ => [0.0; 3],
@@ -1082,18 +1167,41 @@ impl GameSim {
             } else if e.stun > 0.0 {
                 ([0.6, 0.85, 1.2, 1.0], [0.05, 0.18, 0.3])
             } else {
-                ([1.0, 0.86, 0.84, 1.0], [0.16 + 0.1 * pulse, 0.01, 0.01])
+                (parts::bot_tint(e.kind), [0.16 + 0.1 * pulse, 0.01, 0.01])
             };
-            out.push(RenderInstance {
-                asset: e.asset(),
-                pos: e.pos.to_array(),
-                rot_y: e.rot_y,
-                target_height: e.height(),
-                tint,
-                emissive,
-            });
+            let bob = parts::hover_bob(e, self.time);
+            for (asset, lift, height) in parts::bot_models(e) {
+                out.push(RenderInstance {
+                    asset,
+                    pos: (e.pos + Vec3::Y * (lift + bob)).to_array(),
+                    rot_y: e.rot_y,
+                    target_height: height,
+                    tint,
+                    emissive,
+                });
+            }
         }
         out
+    }
+
+    fn render_blocks(&self) -> Vec<BlockInstance> {
+        let mut out = Vec::new();
+        parts::push_pipe_blocks(&mut out, &self.hazards, self.time);
+        for e in &self.enemies {
+            parts::push_bot_blocks(&mut out, e, self.time);
+        }
+        out
+    }
+
+    /// Flashlight brightness in 0..=1: cuts out more often the closer an EMP drone is.
+    fn flashlight_output(&self) -> f32 {
+        let t = self.time;
+        let noise = (t * 37.0).sin() + (t * 61.7 + 1.0).sin() + (t * 13.1).sin();
+        if self.emp > 0.0 && noise > 1.2 - 2.2 * self.emp {
+            0.06
+        } else {
+            1.0
+        }
     }
 
     /// Lights in priority order, capped at `MAX_LIGHTS`.
@@ -1116,7 +1224,7 @@ impl GameSim {
             lights.push(PointLightDesc {
                 pos: camera.to_array(),
                 color: [1.0, 0.96, 0.86],
-                intensity: 26.0 * charge,
+                intensity: 26.0 * charge * self.flashlight_output(),
                 radius: 26.0,
                 dir: dir.to_array(),
                 spot_cos: 24f32.to_radians().cos(),
@@ -1126,11 +1234,17 @@ impl GameSim {
         for i in 0..9 {
             let pos = Vec3::new((i % 3 - 1) as f32 * 19.0, 7.5, (i / 3 - 1) as f32 * 19.0);
             let phase = self.time * (7.0 + i as f32 * 1.3) + i as f32 * 2.1;
+            // A surge shows in the roof lights before it arrives, and while it lasts.
+            let surge = match self.hazards.surge {
+                Some(Surge::Warning(_)) => 0.7 + 0.5 * (self.time * 23.0 + i as f32).sin(),
+                Some(Surge::Overdrive(_)) => 1.35,
+                _ => 1.0,
+            };
             lights.push(if online {
                 let sag = self.power.efficiency();
                 // Steady at full supply, increasingly unstable as the grid browns out.
                 let flicker = 1.0 - (0.03 + 0.5 * (1.0 - sag)) * (0.5 + 0.5 * phase.sin());
-                point(pos, [1.0, 0.93, 0.8], 24.0 * sag * flicker, 24.0)
+                point(pos, [1.0, 0.93, 0.8], 24.0 * sag * flicker * surge, 24.0)
             } else {
                 let glow = 0.75 + 0.25 * (self.time * 2.0 + i as f32).sin();
                 point(pos, [1.0, 0.16, 0.1], 4.0 * glow, 18.0)
@@ -1150,6 +1264,16 @@ impl GameSim {
             }
         }
 
+        if let Some(r) = self.hazards.rupture.filter(|r| r.jet()) {
+            lights.push(point(r.at + Vec3::Y * 1.2, [0.35, 0.8, 1.0], 12.0, 9.0));
+        }
+        if self.hazards.on_fire() {
+            if let Some(e) = self.world.first(EntityKind::Breaker) {
+                let lick = 0.75 + 0.25 * (self.time * 17.0).sin() * (self.time * 7.3).cos();
+                lights.push(point(e.center() + Vec3::Y * 0.6, [1.0, 0.42, 0.1], 20.0 * lick, 11.0));
+            }
+        }
+
         let nearest_first = |mut v: Vec<Vec3>| {
             v.sort_by(|a, b| flat_distance(*a, camera).total_cmp(&flat_distance(*b, camera)));
             v
@@ -1157,13 +1281,12 @@ impl GameSim {
         for p in nearest_first(self.powered_floodlights().collect()) {
             lights.push(point(p + Vec3::Y * 1.85, [1.0, 0.86, 0.6], 18.0, 13.0));
         }
-        let optics = self
-            .enemies
-            .iter()
-            .map(|e| e.center() + Vec3::new(e.rot_y.cos(), 0.35, -e.rot_y.sin()) * 0.7)
-            .collect();
-        for p in nearest_first(optics) {
-            lights.push(point(p, [1.0, 0.12, 0.08], 3.5, 4.5));
+        let mut bots: Vec<&Enemy> = self.enemies.iter().collect();
+        bots.sort_by(|a, b| flat_distance(a.pos, camera).total_cmp(&flat_distance(b.pos, camera)));
+        for e in bots {
+            let (color, intensity) = parts::bot_light(e.kind);
+            let ahead = Vec3::new(e.rot_y.cos(), 0.35, -e.rot_y.sin()) * 0.7;
+            lights.push(point(e.center() + ahead, color, intensity, 4.5));
         }
         lights.truncate(MAX_LIGHTS);
         lights
@@ -1184,14 +1307,18 @@ impl GameSim {
                 },
             });
         let bots = self.enemies.iter().map(|e| HpBarDesc {
-            pos: (e.pos + Vec3::Y * (e.height() + 0.35)).to_array(),
+            pos: (e.pos + Vec3::Y * (e.hit_box().1.y - e.pos.y).max(e.height() + 0.35)).to_array(),
             ratio: (e.hp / e.max_hp).clamp(0.0, 1.0),
             color: if e.stun > 0.0 {
                 [0.5, 0.85, 1.0]
-            } else if e.heavy {
-                [1.0, 0.45, 0.1]
             } else {
-                [1.0, 0.2, 0.15]
+                match e.kind {
+                    BotKind::Scout => [1.0, 0.2, 0.15],
+                    BotKind::Heavy => [1.0, 0.45, 0.1],
+                    BotKind::EmpDrone => [0.75, 0.35, 1.0],
+                    BotKind::ArcStalker => [0.55, 0.85, 1.0],
+                    BotKind::MicroRover => [1.0, 0.8, 0.15],
+                }
             },
         });
         structures.chain(bots).collect()
@@ -1248,6 +1375,8 @@ impl GameSim {
             player_yaw: p.yaw,
             radar_blips: self.radar_blips(),
             siren_active_timer: self.siren_timer,
+            hazards: self.hazard_status(),
+            flashlight_jammed: p.flashlight_on && self.emp > 0.0,
             stats: self.stats(),
             toast: self.toast_msg.as_ref().map(|(msg, _)| msg.clone()),
             fps,
@@ -1283,8 +1412,18 @@ impl GameSim {
         let bots = self
             .enemies
             .iter()
-            .map(|e| blip(e.pos, if e.heavy { "heavy" } else { "enemy" }));
-        props.chain(bots).collect()
+            .map(|e| {
+                let kind = match e.kind {
+                    BotKind::Scout => "enemy",
+                    BotKind::Heavy => "heavy",
+                    BotKind::EmpDrone => "drone",
+                    BotKind::ArcStalker => "stalker",
+                    BotKind::MicroRover => "rover",
+                };
+                blip(e.pos, kind)
+            });
+        let leak = self.hazards.rupture.map(|r| blip(r.at, "hazard"));
+        leak.into_iter().chain(props).chain(bots).collect()
     }
 
     fn scanned_target(&self) -> Option<ScannedTarget> {
@@ -1311,10 +1450,15 @@ impl GameSim {
             } else if e.slowed {
                 "HOSTILE, blinded by floodlight"
             } else {
-                "HOSTILE"
+                match e.kind {
+                    BotKind::Scout | BotKind::Heavy => "HOSTILE",
+                    BotKind::EmpDrone => "HOSTILE, drains turrets and jams lights",
+                    BotKind::ArcStalker => "HOSTILE, melts barricades: freeze it with CO2",
+                    BotKind::MicroRover => "HOSTILE, rushes the generator in a blackout",
+                }
             };
             let hp = Some((e.hp, e.max_hp));
-            return Some(describe(e.asset(), None, status.to_string(), None, hp));
+            return Some(describe(e.asset(), Some(e.name()), status.to_string(), None, hp));
         }
         let e = self.world.get(aim.id)?;
         let (prompt, secondary) = if aim.dist <= REACH {
@@ -1336,6 +1480,7 @@ impl GameSim {
                     inject.then(|| format!("[RMB] Inject battery (+{BATTERY_BEACON:.0}% beacon)")),
                 );
             }
+            EntityKind::Breaker if self.hazards.on_fire() => "[E] SMOTHER FIRE".to_string(),
             EntityKind::Breaker if self.power.tripped => "[E] RESET BREAKER".to_string(),
             EntityKind::Breaker => "Breaker nominal".to_string(),
             EntityKind::Siren | EntityKind::Vending if e.cooldown > 0.0 => {
@@ -1366,7 +1511,11 @@ impl GameSim {
                     Some(_) => "[E] Switch on",
                     None => "[LMB] Repair with drill",
                 };
-                return (main.to_string(), tool.then(|| "[RMB] Recycle (50% refund)".to_string()));
+                let main = match &e.built {
+                    Some(b) if b.charge < 1.0 => format!("{main} (charge {:.0}%)", b.charge * 100.0),
+                    _ => main.to_string(),
+                };
+                return (main, tool.then(|| "[RMB] Recycle (50% refund)".to_string()));
             }
             EntityKind::Decor => "SimReady asset".to_string(),
         };
@@ -1381,9 +1530,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    const DT: f32 = 1.0 / 60.0;
+    pub(super) const DT: f32 = 1.0 / 60.0;
 
-    fn sim() -> GameSim {
+    pub(super) fn sim() -> GameSim {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         let mut sim = GameSim::new(&assets).expect("manifest loads");
         sim.start_game();
@@ -1391,7 +1540,7 @@ mod tests {
     }
 
     /// Sim with ample resources and the wave clock pushed out of the way.
-    fn sandbox() -> GameSim {
+    pub(super) fn sandbox() -> GameSim {
         let mut s = sim();
         s.resources.scrap = 1000;
         s.resources.circuits = 1000;
@@ -1399,11 +1548,11 @@ mod tests {
         s
     }
 
-    fn run(sim: &mut GameSim, seconds: f32) -> Vec<SoundEvent> {
+    pub(super) fn run(sim: &mut GameSim, seconds: f32) -> Vec<SoundEvent> {
         run_with(sim, seconds, &InputState::default())
     }
 
-    fn run_with(sim: &mut GameSim, seconds: f32, held: &InputState) -> Vec<SoundEvent> {
+    pub(super) fn run_with(sim: &mut GameSim, seconds: f32, held: &InputState) -> Vec<SoundEvent> {
         let mut sounds = Vec::new();
         for _ in 0..(seconds / DT).round() as usize {
             sounds.extend(sim.step(DT, &mut held.clone()));
@@ -1412,20 +1561,20 @@ mod tests {
     }
 
     /// Stand in the open and build a slot; returns the new entity's id.
-    fn build(sim: &mut GameSim, slot: u8, pos: [f32; 3], yaw: f32) -> u32 {
+    pub(super) fn build(sim: &mut GameSim, slot: u8, pos: [f32; 3], yaw: f32) -> u32 {
         sim.set_camera_pose(pos, yaw, 0.0);
         sim.select_slot(slot);
         assert!(sim.try_build_at_preview(), "slot {slot} builds at {pos:?}");
         sim.world.entities.last().unwrap().id
     }
 
-    fn look_at(sim: &mut GameSim, from: Vec3, target: Vec3) {
+    pub(super) fn look_at(sim: &mut GameSim, from: Vec3, target: Vec3) {
         let d = (target - from).normalize();
         sim.set_camera_pose(from.to_array(), (-d.x).atan2(-d.z), d.y.asin());
     }
 
     /// Aim at an entity from 1.5m beyond its footprint, along +Z.
-    fn approach(sim: &mut GameSim, id: u32) {
+    pub(super) fn approach(sim: &mut GameSim, id: u32) {
         let e = sim.world.get(id).unwrap();
         let (target, half) = (e.center(), e.half);
         let from = Vec3::new(target.x, EYE_HEIGHT, target.z + half.y + 1.5);
@@ -1433,7 +1582,7 @@ mod tests {
         assert_eq!(sim.aim.map(|a| a.id), Some(id), "aim lands on the intended entity");
     }
 
-    fn press_interact(sim: &mut GameSim) -> Vec<SoundEvent> {
+    pub(super) fn press_interact(sim: &mut GameSim) -> Vec<SoundEvent> {
         let mut input = InputState {
             interact_pressed: true,
             ..Default::default()
@@ -1443,7 +1592,7 @@ mod tests {
         sounds
     }
 
-    fn id_of(sim: &GameSim, kind: EntityKind) -> u32 {
+    pub(super) fn id_of(sim: &GameSim, kind: EntityKind) -> u32 {
         sim.world.first(kind).unwrap().id
     }
 
@@ -1589,6 +1738,7 @@ mod tests {
         let mut s = sandbox();
         assert_eq!(s.stats().score, 0);
         s.stats.bots_destroyed = 4;
+        s.stats.bot_points = 4 * 150;
         s.stats.structures_built = 3;
         s.stats.items_salvaged = 2;
         s.director.shift = 3;
@@ -1723,8 +1873,8 @@ mod tests {
     fn turret_turns_to_the_nearest_bot_and_fires() {
         let mut s = sandbox();
         let turret = build(&mut s, 7, [0.0, 1.72, 9.0], 0.0);
-        let near = s.spawn_enemy(true, Vec3::new(-8.0, 0.0, 9.0));
-        let far = s.spawn_enemy(true, Vec3::new(14.0, 0.0, 12.0));
+        let near = s.spawn_enemy(BotKind::Heavy, Vec3::new(-8.0, 0.0, 9.0));
+        let far = s.spawn_enemy(BotKind::Heavy, Vec3::new(14.0, 0.0, 12.0));
         for e in &mut s.enemies {
             e.stun = 100.0;
         }
@@ -1790,7 +1940,7 @@ mod tests {
         let mut s = sandbox();
         let speed = |s: &mut GameSim| {
             s.enemies.clear();
-            s.spawn_enemy(false, Vec3::new(-6.0, 0.0, 9.0));
+            s.spawn_enemy(BotKind::Scout, Vec3::new(-6.0, 0.0, 9.0));
             let start = s.enemies[0].pos;
             run(s, 0.5);
             flat_distance(s.enemies[0].pos, start)
@@ -1818,7 +1968,7 @@ mod tests {
         };
         let first = drum(&mut s, -8.0);
         let second = drum(&mut s, -2.0);
-        let bot = s.spawn_enemy(false, Vec3::new(2.0, 0.0, 2.0));
+        let bot = s.spawn_enemy(BotKind::Scout, Vec3::new(2.0, 0.0, 2.0));
         s.enemies[0].stun = 100.0;
         assert!(flat_distance(Vec3::new(-8.0, 0.0, 2.0), s.enemies[0].pos) > DRUM_RADIUS + 1.0);
         s.damage_entity(first, 100.0);
@@ -1836,7 +1986,7 @@ mod tests {
         let mut s = sandbox();
         let id = id_of(&s, EntityKind::Extinguisher);
         let at = s.world.get(id).unwrap().pos;
-        s.spawn_enemy(false, at + Vec3::new(2.0, 0.0, -2.0));
+        s.spawn_enemy(BotKind::Scout, at + Vec3::new(2.0, 0.0, -2.0));
         approach(&mut s, id);
         let sounds = press_interact(&mut s);
         assert!(sounds.contains(&SoundEvent::CryoBlast));
@@ -1857,7 +2007,7 @@ mod tests {
         assert!(s.siren_timer > 10.9);
         // Player next to the bot; the bot still leaves for the siren.
         s.set_camera_pose([-10.0, 1.72, 13.0], 0.0, 0.0);
-        s.spawn_enemy(false, Vec3::new(-8.0, 0.0, 13.0));
+        s.spawn_enemy(BotKind::Scout, Vec3::new(-8.0, 0.0, 13.0));
         run(&mut s, 4.0);
         assert!(flat_distance(s.enemies[0].pos, Vec3::new(0.0, 0.0, 12.0)) < 3.5);
         assert_eq!(s.player.hp, PLAYER_MAX_HP);
@@ -1901,7 +2051,7 @@ mod tests {
             let mut s = sandbox();
             s.set_camera_pose([-30.0, 1.72, 30.0], 0.0, 0.0);
             assert!(s.world.circle_free(Vec3::new(x, 0.0, z), 0.65), "spawn ({x}, {z}) is clear");
-            s.spawn_enemy(true, Vec3::new(x, 0.0, z));
+            s.spawn_enemy(BotKind::Heavy, Vec3::new(x, 0.0, z));
             run(&mut s, 45.0);
             let gen = s.world.first(EntityKind::GeneratorMain).unwrap();
             assert!(gen.hp < gen.max_hp, "bot from ({x}, {z}) stuck at {}", s.enemies[0].pos);
@@ -1916,7 +2066,7 @@ mod tests {
     fn bots_hurt_the_player_and_separate_from_each_other() {
         let mut s = sandbox();
         for _ in 0..4 {
-            s.spawn_enemy(false, Vec3::new(0.0, 0.0, 9.0));
+            s.spawn_enemy(BotKind::Scout, Vec3::new(0.0, 0.0, 9.0));
         }
         run(&mut s, 3.0);
         assert!(s.player.hp < PLAYER_MAX_HP);
@@ -1949,10 +2099,10 @@ mod tests {
                 Vec3::new(x, 0.0, z), rot * std::f32::consts::FRAC_PI_2, 1.35,
             );
             (e.hp, e.max_hp) = (220.0, 220.0);
-            e.built = Some(world::Built { kind: BuildableType::Barricade, enabled: true, timer: 0.0, cycles: 0 });
+            e.built = Some(world::Built { kind: BuildableType::Barricade, enabled: true, timer: 0.0, cycles: 0, charge: 1.0 });
         }
         s.set_camera_pose([0.0, 1.72, 8.0], 0.0, 0.0);
-        s.spawn_enemy(true, Vec3::new(0.0, 0.0, 2.0));
+        s.spawn_enemy(BotKind::Heavy, Vec3::new(0.0, 0.0, 2.0));
         run(&mut s, 6.0);
         let damaged = s.world.get(id).is_none_or(|e| e.hp < hp)
             || s.world.alive().any(|e| e.is_built(BuildableType::Barricade) && e.hp < e.max_hp);
@@ -1961,16 +2111,16 @@ mod tests {
 
     #[test]
     fn bots_leave_a_perched_player_for_the_generator() {
-        for heavy in [false, true] {
+        for kind in [BotKind::Scout, BotKind::Heavy, BotKind::MicroRover] {
             let mut s = sandbox();
             // Middle of one roller bed of the sorting carousel, which bots cannot climb.
             let top = s.world.floor_height(10.92, 7.32, 1.0);
             assert!(top > 0.9, "carousel is under the player");
             s.set_camera_pose([10.92, top + EYE_HEIGHT, 7.32], 0.0, 0.0);
-            s.spawn_enemy(heavy, Vec3::new(10.0, 0.0, 2.0));
+            s.spawn_enemy(kind, Vec3::new(10.0, 0.0, 2.0));
             run(&mut s, 30.0);
             let gen = s.world.first(EntityKind::GeneratorMain).unwrap();
-            assert!(gen.hp < gen.max_hp, "heavy={heavy} bot idles at {}", s.enemies[0].pos);
+            assert!(gen.hp < gen.max_hp, "{kind:?} idles at {}", s.enemies[0].pos);
         }
     }
 
@@ -1978,7 +2128,7 @@ mod tests {
     fn jumping_does_not_shake_off_a_bot() {
         let mut s = sandbox();
         s.set_camera_pose([0.0, 1.72, 9.0], 0.0, 0.0);
-        s.spawn_enemy(false, Vec3::new(5.0, 0.0, 9.0));
+        s.spawn_enemy(BotKind::Scout, Vec3::new(5.0, 0.0, 9.0));
         run_with(&mut s, 4.0, &InputState { jump: true, ..Default::default() });
         assert!(s.player.hp < PLAYER_MAX_HP);
     }
@@ -2007,22 +2157,22 @@ mod tests {
             s.director.timer = 0.01;
             run(&mut s, 0.05);
             assert_eq!(s.director.phase, ShiftPhase::Wave);
-            let (scouts, heavies) = enemies::wave_composition(shift);
-            assert!(scouts + heavies > previous);
-            previous = scouts + heavies;
+            let wave = enemies::wave_composition(shift);
+            let total: usize = wave.iter().map(|w| w.1).sum();
+            assert!(total > previous);
+            previous = total;
 
-            let (mut seen, mut seen_heavy) = (0, 0);
+            let mut seen = Vec::new();
             for _ in 0..2000 {
                 run(&mut s, 0.1);
-                for e in std::mem::take(&mut s.enemies) {
-                    seen += 1;
-                    seen_heavy += usize::from(e.heavy);
-                }
+                seen.extend(std::mem::take(&mut s.enemies).iter().map(|e| e.kind));
                 if s.director.phase != ShiftPhase::Wave {
                     break;
                 }
             }
-            assert_eq!((seen, seen_heavy), (scouts + heavies, heavies), "shift {shift}");
+            for (kind, count) in wave {
+                assert_eq!(seen.iter().filter(|k| **k == kind).count(), count, "{kind:?} in shift {shift}");
+            }
         }
         assert_eq!(s.mode(), GameMode::Victory);
         assert_eq!(s.build_hud_snapshot(60, false, "t").shift.phase, ShiftPhase::Victory);

@@ -42,6 +42,23 @@ You are the last night-shift engineer trapped inside **Automated Assembly Plant 
    - `[8]` **Aux Diesel Generator** (`+40 kW`) — expands grid capacity and accelerates the Extraction Beacon
 4. **Survive 5 Lockdown Shifts or Charge Extraction to 100%**: Keep the Main Diesel Generator fueled (`E`), reset tripped Sector Breakers during blackouts, trigger chain-detonating Fuel Drums and cryo-CO2 Fire Extinguishers, sound the Decoy Alarm Siren, and sabotage Robotics Charging Docks.
 
+### Rogue Bots
+
+| Bot | First seen | Behaviour | Counter | Points |
+|---|---|---|---|---|
+| Scout | Shift 1 | Chases you, otherwise attacks the generator | Anything | 150 |
+| Heavy Loader | Shift 2 | Slow, hits hard | Turrets, fuel drums | 150 |
+| **EMP Disruptor Drone** | Shift 2 | Hovers at eye level, drains turrets within 9 m until they cannot fire, and makes your flashlight cut out | Sledge it, or freeze it so it drops; turret arcs do half damage | 250 |
+| **Swarm Micro-Rover** | Shift 2 | Packs of four; in a blackout they ignore you and rush the generator | One sledge hit each; keep the breaker reset | 60 |
+| **Arc Welder Stalker** | Shift 3 | Enters from the north, slips through the racking aisles, then melts a barricade in about 2 s | CO2 or a coolant jet freezes it | 350 |
+
+### Facility Events
+
+From Shift 2, lockdowns also bring one event at a time, shown under the grid status with a countdown:
+
+- **Coolant Pipe Rupture**: one of six ceiling pipes rattles for 3 s, then leaks for 14 s. The spill has no grip, for you or for wheels and tracks. The jet itself hurts you and freezes any bot under it.
+- **Grid Surge**: 5 s of warning. Below 70% load the grid rides it and machines run 75% faster for 12 s. At 70% or more the breaker catches fire and trips the grid after 6 s. Press `E` repeatedly at the panel to smother it, or set off a CO2 extinguisher beside it.
+
 ---
 
 ## Controls
@@ -83,7 +100,7 @@ In the browser, press any button to wake the controller. Some browsers keep audi
 
 ## Scoring
 
-`150 × bots destroyed + 75 × structures built + 35 × items salvaged + 500 × shifts completed + 20 × beacon %`, plus `2500` for escaping. The ten best runs are kept on the title screen, stored in `~/.local/share/survive/scores.json` on desktop and in `localStorage` in the browser.
+`bot points + 75 × structures built + 35 × items salvaged + 500 × shifts completed + 20 × beacon %`, plus `2500` for escaping. Bot points are listed under [Rogue Bots](#rogue-bots). The ten best runs are kept on the title screen, stored in `~/.local/share/survive/scores.json` on desktop and in `localStorage` in the browser.
 
 ---
 
@@ -113,7 +130,7 @@ cargo test
 ### Headless GPU Capture & Demo Recording
 
 ```bash
-# Capture 5 staged verification PNGs + JSON report
+# Capture 10 staged verification PNGs + JSON report
 cargo run --release -- --capture-test /tmp/survive_captures
 
 # Record 40s raw WebGPU video + procedural WAV audio + HUD telemetry

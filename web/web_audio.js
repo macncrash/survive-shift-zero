@@ -82,6 +82,22 @@ const SOUNDS = {
     tone('square', [1500, 900], 0.025, 110, 0.09),
     noise('band', [3600, 3600], 0.02, 150, 0.12),
   ],
+  emp_pulse: () => [
+    fm(1.5, 7, [1250, 160], 0.45, 6, 0.2, { attack: 0.03 }),
+    tone('sine', [72, 44], 0.4, 7, 0.3),
+  ],
+  arc_weld: () => [
+    tone('square', [120, 116], 0.42, 3, 0.22, { filter: 'band', cutoff: [3400, 2600], attack: 0.01 }),
+    noise('band', [6800, 4800], 0.42, 4, 0.2, { attack: 0.01 }),
+  ],
+  pipe_burst: () => [
+    fm(2.76, 4, [150, 95], 0.8, 5, 0.4),
+    noise('band', [4800, 1500], 1.6, 1.8, 0.4, { delay: 0.05, attack: 0.05 }),
+  ],
+  grid_surge: () => [
+    tone('saw', [58, 232], 1.1, 0.8, 0.26, { filter: 'low', cutoff: [500, 3800], attack: 0.25 }),
+    noise('band', [5200, 1800], 0.35, 9, 0.35, { delay: 0.9 }),
+  ],
 };
 const VARIANTS = { footstep: [{ sprinting: false }, { sprinting: true }], metal_hit: [{ heavy: false }, { heavy: true }] };
 const soundKey = (ev) => ev.type + (ev.sprinting || ev.heavy ? '+' : '');

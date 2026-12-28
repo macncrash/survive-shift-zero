@@ -431,6 +431,45 @@ fn patches(ev: SoundEvent) -> Vec<Patch> {
             tone(Square, (1500.0, 900.0), 0.025, 110.0, 0.09),
             noise(Band, (3600.0, 3600.0), 0.02, 150.0, 0.12),
         ],
+        SoundEvent::EmpPulse => vec![
+            Patch {
+                attack: 0.03,
+                ..tone(Fm { ratio: 1.5, index: 7.0 }, (1250.0, 160.0), 0.45, 6.0, 0.2)
+            },
+            tone(Sine, (72.0, 44.0), 0.4, 7.0, 0.3),
+        ],
+        SoundEvent::ArcWeld => vec![
+            Patch {
+                filter: Band,
+                cutoff: (3400.0, 2600.0),
+                attack: 0.01,
+                ..tone(Square, (120.0, 116.0), 0.42, 3.0, 0.22)
+            },
+            Patch {
+                attack: 0.01,
+                ..noise(Band, (6800.0, 4800.0), 0.42, 4.0, 0.2)
+            },
+        ],
+        SoundEvent::PipeBurst => vec![
+            tone(Fm { ratio: 2.76, index: 4.0 }, (150.0, 95.0), 0.8, 5.0, 0.4),
+            Patch {
+                delay: 0.05,
+                attack: 0.05,
+                ..noise(Band, (4800.0, 1500.0), 1.6, 1.8, 0.4)
+            },
+        ],
+        SoundEvent::GridSurge => vec![
+            Patch {
+                filter: Low,
+                cutoff: (500.0, 3800.0),
+                attack: 0.25,
+                ..tone(Saw, (58.0, 232.0), 1.1, 0.8, 0.26)
+            },
+            Patch {
+                delay: 0.9,
+                ..noise(Band, (5200.0, 1800.0), 0.35, 9.0, 0.35)
+            },
+        ],
     }
 }
 
@@ -628,7 +667,7 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48_000.0;
-    const EVENTS: [SoundEvent; 15] = [
+    const EVENTS: [SoundEvent; 19] = [
         SoundEvent::Footstep { sprinting: false },
         SoundEvent::Footstep { sprinting: true },
         SoundEvent::Swing,
@@ -644,6 +683,10 @@ mod tests {
         SoundEvent::PlayerHurt,
         SoundEvent::CryoBlast,
         SoundEvent::Click,
+        SoundEvent::EmpPulse,
+        SoundEvent::ArcWeld,
+        SoundEvent::PipeBurst,
+        SoundEvent::GridSurge,
     ];
 
     fn peak(synth: &mut Synth, seconds: f32) -> f32 {

@@ -10,7 +10,7 @@ use crate::input::{recipes_json, Command, Controls, Key, UiMessage, WHEEL_STEP};
 use crate::render::Renderer;
 use crate::scores::{Leaderboard, ScoreFile};
 use crate::sim::{GameSim, InputState};
-use crate::types::{GameMode, HudSnapshot, RenderFrame};
+use crate::types::{BotKind, GameMode, HudSnapshot, RenderFrame};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -594,10 +594,56 @@ fn advance(sim: &mut GameSim, seconds: f32) {
     }
 }
 
-/// Play through five staged scenes offscreen, writing a PNG of each plus a JSON report.
+const BOT_SCENES: [(BotKind, &str); 3] = [
+    (BotKind::EmpDrone, "06_emp_drone.png"),
+    (BotKind::ArcStalker, "07_arc_stalker.png"),
+    (BotKind::MicroRover, "08_rover_blackout.png"),
+];
+/// (coolant rupture rather than breaker fire, file name)
+const HAZARD_SCENES: [(bool, &str); 2] = [(true, "09_coolant_rupture.png"), (false, "10_breaker_fire.png")];
+/// Long enough for either event to be past its warning and in full swing.
+const HAZARD_SECONDS: f32 = 8.0;
+
+/// Put an archetype in front of the player, in a fresh run so earlier scenes cannot interfere.
+fn stage_bots(sim: &mut GameSim, kind: BotKind) {
+    let swarm = kind == BotKind::MicroRover;
+    sim.reseed(4);
+    sim.set_camera_pose([8.0, 1.72, 17.0], 0.1, if kind == BotKind::EmpDrone { 0.0 } else { -0.22 });
+    if swarm {
+        sim.set_demo_breaker(true);
+    }
+    for _ in 0..if swarm { 4 } else { 1 } {
+        sim.spawn_test_kind(kind);
+    }
+    advance(sim, 0.6);
+}
+
+/// Start a facility event with the player looking at it.
+fn stage_hazard(sim: &mut GameSim, rupture: bool) -> Result<()> {
+    sim.reseed(4);
+    if rupture {
+        sim.set_camera_pose([0.0, 1.72, 13.5], 0.0, -0.12);
+        sim.trigger_demo_rupture();
+        return Ok(());
+    }
+    // Two turrets load the grid past the surge limit.
+    sim.grant_demo_resources(100, 100);
+    sim.select_slot(7);
+    for x in [-5.0, 5.0] {
+        sim.set_camera_pose([x, 1.72, 13.0], 0.0, 0.0);
+        ensure!(sim.try_build_at_preview(), "could not place an arc turret");
+    }
+    sim.select_slot(1);
+    sim.set_camera_pose([-1.6, 1.72, 1.6], 0.55, -0.1);
+    sim.trigger_demo_surge();
+    Ok(())
+}
+
+/// Play through ten staged scenes offscreen, writing a PNG of each plus a JSON report.
 pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
     let mut sim = GameSim::new(assets_dir)?;
+    sim.reseed(4); // captures are reproducible
     let mut renderer = Renderer::new_headless(1280, 720, assets_dir)?;
     let loaded = renderer.loaded_asset_count();
     ensure!(loaded == 26, "expected 26 loaded assets, got {loaded}");
@@ -605,7 +651,7 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     let backend = renderer.backend_name();
 
     let mut shots = Vec::new();
-    let mut shoot = |frame: &RenderFrame, name: &'static str| -> Result<()> {
+    let mut shoot = |renderer: &mut Renderer, frame: &RenderFrame, name: &'static str| -> Result<()> {
         let path = out_dir.join(name);
         renderer
             .render_to_png(frame, STEP, &path)
@@ -616,20 +662,20 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     };
 
     advance(&mut sim, 2.0);
-    shoot(&sim.build_render_frame(), "01_title.png")?;
+    shoot(&mut renderer, &sim.build_render_frame(), "01_title.png")?;
 
     // From spawn, turned slightly left so the generator and breaker share the frame.
     sim.start_game();
     sim.set_camera_pose([0.0, 1.72, 4.5], 0.24, -0.1);
     advance(&mut sim, 0.5);
-    shoot(&sim.build_render_frame(), "02_hub_play.png")?;
+    shoot(&mut renderer, &sim.build_render_frame(), "02_hub_play.png")?;
 
     // South of the hub, looking north across open floor.
     const DEFENSE: [f32; 3] = [0.0, 1.72, 10.0];
     sim.select_slot(7);
     sim.set_camera_pose(DEFENSE, 0.0, -0.18);
     advance(&mut sim, 0.1);
-    shoot(&sim.build_render_frame(), "03_build_turret.png")?;
+    shoot(&mut renderer, &sim.build_render_frame(), "03_build_turret.png")?;
 
     // Build to the left so the turret does not hide its targets.
     sim.set_camera_pose(DEFENSE, 0.6, -0.12);
@@ -649,6 +695,7 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
         }
     }
     shoot(
+        &mut renderer,
         &volley.context("the arc turret never fired")?,
         "04_combat.png",
     )?;
@@ -657,13 +704,30 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     // Across the loading dock: forklift in front, pallets, boxes and drums behind it.
     sim.set_camera_pose([-14.6, 1.72, -4.4], 2.42, -0.08);
     advance(&mut sim, STEP);
-    shoot(&sim.build_render_frame(), "05_west_forklift.png")?;
+    shoot(&mut renderer, &sim.build_render_frame(), "05_west_forklift.png")?;
+
+    for (kind, name) in BOT_SCENES {
+        stage_bots(&mut sim, kind);
+        shoot(&mut renderer, &sim.build_render_frame(), name)?;
+    }
+    let mut hazard_huds = Vec::new();
+    for (rupture, name) in HAZARD_SCENES {
+        stage_hazard(&mut sim, rupture)?;
+        // Draw nothing yet, but let mist and flames build up.
+        for _ in 0..(HAZARD_SECONDS / STEP) as u32 {
+            advance(&mut sim, STEP);
+            renderer.advance(&sim.build_render_frame(), STEP);
+        }
+        shoot(&mut renderer, &sim.build_render_frame(), name)?;
+        hazard_huds.push(sim.build_hud_snapshot(60, false, &backend).hazards);
+    }
 
     let report = serde_json::json!({
         "backend": backend,
         "loaded_asset_count": loaded,
         "screenshots": shots,
         "hud_snapshot": hud_snapshot,
+        "hazards": hazard_huds,
     });
     let path = out_dir.join("capture_report.json");
     std::fs::write(&path, serde_json::to_string_pretty(&report)?)
@@ -947,6 +1011,38 @@ pub fn record_demo(assets_dir: &Path, out_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Angle in radians between the view direction and a point.
+    fn off_centre(frame: &RenderFrame, at: [f32; 3]) -> f32 {
+        let to = glam::Vec3::from(at) - glam::Vec3::from(frame.camera_pos);
+        let (sy, cy) = frame.camera_yaw.sin_cos();
+        let (sp, cp) = frame.camera_pitch.sin_cos();
+        glam::Vec3::new(-sy * cp, sp, -cy * cp).angle_between(to)
+    }
+
+    #[test]
+    fn capture_scenes_show_their_subject() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let mut sim = GameSim::new(&assets).unwrap();
+        sim.start_game();
+        for (kind, name) in BOT_SCENES {
+            stage_bots(&mut sim, kind);
+            let frame = sim.build_render_frame();
+            assert_eq!(frame.hp_bars.len(), if kind == BotKind::MicroRover { 4 } else { 1 });
+            for bar in &frame.hp_bars {
+                assert!(off_centre(&frame, bar.pos) < 0.6, "{name}: bot at {:?}", bar.pos);
+            }
+        }
+        for (rupture, name) in HAZARD_SCENES {
+            stage_hazard(&mut sim, rupture).unwrap();
+            advance(&mut sim, HAZARD_SECONDS);
+            let hazard = sim.build_hud_snapshot(60, false, "t").hazards[0].clone();
+            assert_eq!(hazard.kind, if rupture { "cryo" } else { "danger" }, "{name}");
+            let frame = sim.build_render_frame();
+            assert_eq!(frame.puddle.is_some(), rupture);
+            assert!(off_centre(&frame, [hazard.x, 1.0, hazard.z]) < 0.5, "{name}");
+        }
+    }
 
     #[test]
     fn resuming_discards_the_partial_fps_sample_and_idle_time() {

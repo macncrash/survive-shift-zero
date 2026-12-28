@@ -1,6 +1,6 @@
 //! Power grid, construction, automated production, turrets and hazards.
 
-use super::enemies::{angle_delta, flat_distance, turn_toward};
+use super::enemies::{angle_delta, flat_distance, turn_toward, EMP_RANGE};
 use super::world::{facing, half_extents, rotate_y, Built, Entity, HALF_SIZE};
 use super::{GameSim, PLAYER_RADIUS};
 use crate::types::{
@@ -22,6 +22,11 @@ const FABRICATOR_PERIOD: f32 = 16.0;
 pub const TURRET_RANGE: f32 = 18.0;
 pub const TURRET_DAMAGE: f32 = 26.0;
 const TURRET_PERIOD: f32 = 0.62;
+/// Turret charge lost per second to each EMP drone in range, and regained without one.
+const EMP_DRAIN: f32 = 0.35;
+const TURRET_RECHARGE: f32 = 0.25;
+/// A turret with less charge than this cannot fire.
+pub const TURRET_MIN_CHARGE: f32 = 0.2;
 
 pub const DRUM_RADIUS: f32 = 7.8;
 pub const DRUM_DAMAGE: f32 = 160.0;
@@ -49,6 +54,12 @@ impl PowerGrid {
 
     pub fn online(&self) -> bool {
         self.generated_kw > 0
+    }
+
+    pub fn trip(&mut self) {
+        self.tripped = true;
+        self.generated_kw = 0;
+        self.overload = 0.0;
     }
 
     /// Fraction of demand being met; machines run at this speed.
@@ -128,9 +139,7 @@ impl GameSim {
             }
             self.power.overload += dt;
             if self.power.overload >= OVERLOAD_GRACE {
-                self.power.tripped = true;
-                self.power.generated_kw = 0;
-                self.power.overload = 0.0;
+                self.power.trip();
                 self.toast("BREAKER TRIPPED: reset it at the Breaker Panel", "danger");
                 self.sound(SoundEvent::Alarm);
             }
@@ -240,6 +249,7 @@ impl GameSim {
             enabled: true,
             timer: 0.0,
             cycles: 0,
+            charge: 1.0,
         });
         self.sound(SoundEvent::Build);
         let spark_at = preview.pos + Vec3::Y * (recipe.target_height * 0.5);
@@ -279,12 +289,13 @@ impl GameSim {
     }
 
     pub(super) fn update_machines(&mut self, dt: f32) {
+        let rate = self.hazards.machine_rate();
         for e in self.world.entities.iter_mut().filter(|e| e.alive) {
             e.flash = (e.flash - dt).max(0.0);
             if e.kind == EntityKind::Decor && e.asset == AssetKey::Conveyor {
                 // Scenery belts reuse the cooldown field as their cargo phase.
                 if self.power.online() {
-                    e.cooldown = (e.cooldown + dt * 0.22 * self.power.efficiency()).fract();
+                    e.cooldown = (e.cooldown + dt * 0.22 * self.power.efficiency() * rate).fract();
                 }
             } else {
                 e.cooldown = (e.cooldown - dt).max(0.0);
@@ -294,7 +305,9 @@ impl GameSim {
             return;
         }
 
-        let work = dt * self.power.efficiency();
+        let work = dt * self.power.efficiency() * rate;
+        let drones: Vec<Vec3> = self.active_drones().collect();
+        let mut drained = false;
         let mut finished: Vec<(BuildableType, u32, Vec3)> = Vec::new();
         let mut shots: Vec<(u32, Vec3, Vec3)> = Vec::new();
         for e in self.world.entities.iter_mut().filter(|e| e.alive) {
@@ -317,7 +330,12 @@ impl GameSim {
                     }
                 }
                 BuildableType::Turret => {
-                    b.timer = (b.timer - work).max(0.0);
+                    let emp = drones.iter().filter(|d| flat_distance(**d, pos) < EMP_RANGE).count();
+                    let before = b.charge;
+                    let flow = if emp > 0 { -EMP_DRAIN * emp as f32 } else { TURRET_RECHARGE };
+                    b.charge = (b.charge + flow * dt).clamp(0.0, 1.0);
+                    drained |= before >= TURRET_MIN_CHARGE && b.charge < TURRET_MIN_CHARGE;
+                    b.timer = (b.timer - work * b.charge).max(0.0);
                     let nearest = self
                         .enemies
                         .iter()
@@ -327,7 +345,8 @@ impl GameSim {
                     if let Some((_, target)) = nearest {
                         let want = facing(target.pos.x - pos.x, target.pos.z - pos.z);
                         e.rot_y = turn_toward(e.rot_y, want, 6.0 * dt);
-                        if b.timer <= 0.0 && angle_delta(e.rot_y, want).abs() < 0.12 {
+                        let ready = b.timer <= 0.0 && b.charge >= TURRET_MIN_CHARGE;
+                        if ready && angle_delta(e.rot_y, want).abs() < 0.12 {
                             b.timer = TURRET_PERIOD;
                             let muzzle = rotate_y(e.half.x * 0.9, 0.0, e.rot_y);
                             let from = Vec3::new(pos.x + muzzle.x, top * 0.75, pos.z + muzzle.y);
@@ -339,6 +358,9 @@ impl GameSim {
             }
         }
 
+        if drained {
+            self.toast("TURRET DRAINED: destroy the EMP drone", "danger");
+        }
         for (kind, cycle, at) in finished {
             let text = match (kind, cycle % 3) {
                 (BuildableType::Conveyor, _) => {
@@ -374,7 +396,8 @@ impl GameSim {
             });
             self.particle(to, ParticleEventKind::Hit, ARC);
             self.sound_at(SoundEvent::TurretZap, from);
-            self.damage_enemy(id, TURRET_DAMAGE, Vec2::ZERO);
+            let shielding = self.enemies.iter().find(|e| e.id == id).map_or(1.0, |e| e.arc_damage());
+            self.damage_enemy(id, TURRET_DAMAGE * shielding, Vec2::ZERO);
         }
     }
 
@@ -459,6 +482,10 @@ impl GameSim {
         self.sound(SoundEvent::CryoBlast);
         self.particle(at, ParticleEventKind::Cryo, [0.7, 0.92, 1.0]);
         self.toast(format!("CO2 burst: {stunned} bots frozen"), "good");
+        let breaker = self.world.first(EntityKind::Breaker);
+        if breaker.is_some_and(|b| b.footprint_distance(at) <= CRYO_RADIUS) {
+            self.put_out_fire();
+        }
     }
 
     /// Apply damage to a destructible entity and handle its destruction.

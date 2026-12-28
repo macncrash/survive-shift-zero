@@ -30,9 +30,10 @@ jobs:
         run: |
           LAST_TAG=$(git tag --list 'v0.*-beta.*' --sort=-v:refname | head -n 1 || true)
           TODAY=$(date -u +%Y%m%d)
-          TAG="v0.3.0-beta.${TODAY}"
+          VERSION=$(sed -n '/^\[package\]/,/^\[/s/^version *= *\"\(.*\)\".*/\1/p' Cargo.toml | grep .)
+          TAG="v${VERSION}-beta.${TODAY}"
           if git rev-parse "$TAG" >/dev/null 2>&1; then
-            TAG="v0.3.0-beta.${TODAY}.$(git rev-parse --short HEAD)"
+            TAG="v${VERSION}-beta.${TODAY}.$(git rev-parse --short HEAD)"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.force }}" = "true" ] || [ -z "$LAST_TAG" ]; then
