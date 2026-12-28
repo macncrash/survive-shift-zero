@@ -151,8 +151,12 @@ impl GameSim {
     /// Count down to the next event. One runs at a time, and only lockdowns bring new ones.
     fn schedule_event(&mut self, dt: f32) {
         let idle = self.hazards.rupture.is_none() && self.hazards.surge.is_none();
-        let lockdown = self.director.phase == ShiftPhase::Wave;
-        if !idle || !lockdown || self.director.shift < FIRST_SHIFT {
+        let live = match &self.mission {
+            // Coolant is a weapon against the patrols; the campaign has no surges.
+            Some(m) => m.stage == 3,
+            None => self.director.phase == ShiftPhase::Wave && self.director.shift >= FIRST_SHIFT,
+        };
+        if !idle || !live {
             return;
         }
         self.hazards.countdown -= dt;
@@ -163,7 +167,7 @@ impl GameSim {
         // Always draw both, so the sequence does not depend on the state of the grid.
         let surge = self.rng.gen_bool(0.5);
         let pipe = PIPES[self.rng.gen_range(0..PIPES.len())];
-        if surge && self.power.online() {
+        if surge && self.power.online() && self.mission.is_none() {
             self.start_surge();
         } else {
             self.start_rupture(pipe);

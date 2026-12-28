@@ -72,6 +72,7 @@ impl Leaderboard {
             callsign: callsign(now_sec),
             score: stats.score,
             shift: sim.shift_number(),
+            play_mode: sim.play_mode(),
             bots: stats.bots_destroyed,
             victory,
             timestamp_sec: now_sec,
@@ -167,6 +168,7 @@ mod tests {
             callsign: callsign(timestamp_sec),
             score,
             shift: 1,
+            play_mode: crate::types::PlayMode::Endless,
             bots: 0,
             victory: false,
             timestamp_sec,
@@ -206,13 +208,14 @@ mod tests {
         let mut board = Leaderboard::default();
         board.merge_json(mixed).unwrap();
         assert_eq!(scores(&board), [5]);
+        assert_eq!(board.entries()[0].play_mode, crate::types::PlayMode::Endless, "from before the campaign");
         assert!(board.merge_json("not json").is_none());
     }
 
     #[test]
     fn a_run_is_recorded_once_and_only_a_better_one_is_a_high_score() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        let mut sim = GameSim::new(&assets).unwrap();
+        let mut sim = GameSim::new_endless(&assets).unwrap();
         let mut board = Leaderboard::default();
         board.insert(entry(2500, 1));
         // Restoring the breaker charges the beacon by 24%, so five of them win.

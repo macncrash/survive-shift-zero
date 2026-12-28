@@ -458,6 +458,14 @@ fn patches(ev: SoundEvent) -> Vec<Patch> {
                 ..noise(Band, (4800.0, 1500.0), 1.6, 1.8, 0.4)
             },
         ],
+        SoundEvent::Chime => [(523.3, 0.0), (659.3, 0.11), (784.0, 0.22), (1046.5, 0.33)]
+            .into_iter()
+            .map(|(f, delay)| Patch {
+                delay,
+                attack: 0.006,
+                ..tone(Sine, (f, f), 0.6, 5.5, 0.2)
+            })
+            .collect(),
         SoundEvent::GridSurge => vec![
             Patch {
                 filter: Low,
@@ -667,7 +675,7 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48_000.0;
-    const EVENTS: [SoundEvent; 19] = [
+    const EVENTS: [SoundEvent; 20] = [
         SoundEvent::Footstep { sprinting: false },
         SoundEvent::Footstep { sprinting: true },
         SoundEvent::Swing,
@@ -687,6 +695,7 @@ mod tests {
         SoundEvent::ArcWeld,
         SoundEvent::PipeBurst,
         SoundEvent::GridSurge,
+        SoundEvent::Chime,
     ];
 
     fn peak(synth: &mut Synth, seconds: f32) -> f32 {

@@ -147,7 +147,8 @@ impl GameSim {
             self.power.overload = 0.0;
         }
 
-        if self.power.online() {
+        // A campaign's beacon only charges through objectives, so waiting around is free.
+        if self.power.online() && self.mission.is_none() {
             let aux = self
                 .world
                 .alive()

@@ -10,7 +10,7 @@ use crate::input::{recipes_json, Command, Controls, Key, UiMessage, WHEEL_STEP};
 use crate::render::Renderer;
 use crate::scores::{Leaderboard, ScoreFile};
 use crate::sim::{GameSim, InputState};
-use crate::types::{BotKind, GameMode, HudSnapshot, RenderFrame};
+use crate::types::{BotKind, GameMode, HudSnapshot, PlayMode, RenderFrame};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -310,9 +310,18 @@ impl App {
         }
     }
 
-    fn restart(&mut self) {
-        self.sim.restart_game();
-        self.controls.release_all();
+    /// Refresh the HUD without drawing the scene.
+    fn send_hud(&mut self) {
+        let Some(shell) = self.shell.as_mut().filter(|s| s.hud_ready) else {
+            return;
+        };
+        let mut snapshot = self
+            .sim
+            .build_hud_snapshot(shell.clock.fps, self.audio.is_muted(), &shell.backend);
+        self.gamepad.describe(&self.controls, &mut snapshot);
+        snapshot.top_scores = self.scores.entries().to_vec();
+        snapshot.is_new_high_score = self.scores.is_new_high_score();
+        shell.update_hud(&snapshot);
     }
 
     fn key(&mut self, key: Key, down: bool) {
@@ -400,15 +409,12 @@ impl App {
         let hud_due = shell.last_hud.is_none_or(|at| now - at >= HUD_PERIOD);
         if shell.hud_ready && (hud_due || mode_changed || mode == GameMode::Paused) {
             shell.last_hud = Some(now);
-            let mut snapshot =
-                self.sim
-                    .build_hud_snapshot(shell.clock.fps, self.audio.is_muted(), &shell.backend);
-            self.gamepad.describe(&self.controls, &mut snapshot);
-            snapshot.top_scores = self.scores.entries().to_vec();
-            snapshot.is_new_high_score = self.scores.is_new_high_score();
-            shell.update_hud(&snapshot);
+            self.send_hud();
         }
 
+        let Some(shell) = &mut self.shell else {
+            return Ok(());
+        };
         match shell.renderer.try_render_window(&frame, dt) {
             Ok(presented) => {
                 shell.render_failures = 0;
@@ -462,19 +468,16 @@ impl ApplicationHandler<UiMessage> for App {
         if let Some(shell) = self.shell.as_ref().filter(|s| s.mode == GameMode::Paused) {
             shell.window.request_redraw();
         }
+        let Some(message) = message.apply(&mut self.sim, &mut self.controls) else {
+            return;
+        };
         match message {
             UiMessage::Ready => {
                 if let Some(shell) = &mut self.shell {
                     shell.hud_ready = true;
                 }
             }
-            UiMessage::Play => self.sim.start_game(),
-            UiMessage::Pause => self.sim.pause_game(),
-            UiMessage::Resume => self.sim.resume_game(),
-            UiMessage::Restart => self.restart(),
             UiMessage::Mute => self.command(Command::ToggleMute),
-            UiMessage::Scores { .. } => {} // only the browser build keeps scores in the page
-            UiMessage::Slot { slot } => self.controls.input.select_slot = Some(slot),
             UiMessage::Keydown { code } => {
                 if let Some(key) = Key::from_dom(&code) {
                     self.key(key, true);
@@ -488,6 +491,8 @@ impl ApplicationHandler<UiMessage> for App {
             UiMessage::Mousedown { button } => self.mouse_button(dom_button(button), true),
             UiMessage::Mouseup { button } => self.mouse_button(dom_button(button), false),
             UiMessage::Wheel { delta_y } => self.scroll(delta_y),
+            // Only the browser build keeps scores in the page, and `apply` took the rest.
+            _ => {}
         }
     }
 
@@ -560,7 +565,12 @@ impl ApplicationHandler<UiMessage> for App {
             .as_ref()
             .is_some_and(|s| s.mode == GameMode::Paused && !s.occluded && self.focused);
         if paused_visible {
+            let before = self.gamepad.frame();
             self.pads.poll(&mut self.gamepad, self.focused);
+            if self.gamepad.frame() != before {
+                // The pause screen shows the sticks live.
+                self.send_hud();
+            }
             let slot = self.shell.as_ref().map_or(1, |s| s.active_slot);
             if let Some(cmd) = self
                 .gamepad
@@ -639,10 +649,10 @@ fn stage_hazard(sim: &mut GameSim, rupture: bool) -> Result<()> {
     Ok(())
 }
 
-/// Play through ten staged scenes offscreen, writing a PNG of each plus a JSON report.
+/// Play through the staged scenes offscreen, writing a PNG of each plus a JSON report.
 pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
-    let mut sim = GameSim::new(assets_dir)?;
+    let mut sim = GameSim::new_endless(assets_dir)?;
     sim.reseed(4); // captures are reproducible
     let mut renderer = Renderer::new_headless(1280, 720, assets_dir)?;
     let loaded = renderer.loaded_asset_count();
@@ -710,6 +720,21 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
         stage_bots(&mut sim, kind);
         shoot(&mut renderer, &sim.build_render_frame(), name)?;
     }
+    // The campaign's west interlock, seen from the edge of the loading dock.
+    sim.pause_game();
+    sim.return_to_title();
+    sim.set_play_mode(PlayMode::Escape);
+    sim.reseed(4);
+    sim.start_game();
+    sim.set_camera_pose([-15.0, 1.72, 4.5], 1.5, 0.0);
+    advance(&mut sim, 0.5);
+    shoot(&mut renderer, &sim.build_render_frame(), "11_escape_protocol.png")?;
+    let escape_hud = sim.build_hud_snapshot(60, false, &backend);
+    sim.pause_game();
+    sim.return_to_title();
+    sim.set_play_mode(PlayMode::Endless);
+    sim.start_game();
+
     let mut hazard_huds = Vec::new();
     for (rupture, name) in HAZARD_SCENES {
         stage_hazard(&mut sim, rupture)?;
@@ -727,6 +752,7 @@ pub fn capture_test(assets_dir: &Path, out_dir: &Path) -> Result<()> {
         "loaded_asset_count": loaded,
         "screenshots": shots,
         "hud_snapshot": hud_snapshot,
+        "escape_hud_snapshot": escape_hud,
         "hazards": hazard_huds,
     });
     let path = out_dir.join("capture_report.json");
@@ -751,7 +777,7 @@ pub fn record_demo(assets_dir: &Path, out_dir: &Path) -> Result<()> {
     use std::process::{Command, Stdio};
 
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
-    let mut sim = GameSim::new(assets_dir)?;
+    let mut sim = GameSim::new_endless(assets_dir)?;
     let mut renderer = Renderer::new_headless(1280, 720, assets_dir)?;
     let backend = renderer.backend_name();
     let mut audio = crate::audio::OfflineAudio::new();
@@ -1023,7 +1049,7 @@ mod tests {
     #[test]
     fn capture_scenes_show_their_subject() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        let mut sim = GameSim::new(&assets).unwrap();
+        let mut sim = GameSim::new_endless(&assets).unwrap();
         sim.start_game();
         for (kind, name) in BOT_SCENES {
             stage_bots(&mut sim, kind);

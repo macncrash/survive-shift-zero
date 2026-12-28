@@ -15,6 +15,10 @@ pub const MAX_SHIFTS: u32 = 5;
 const FIRST_PREP: f32 = 40.0;
 const PREP: f32 = 30.0;
 const MAX_ACTIVE_BOTS: usize = 18;
+/// Campaign bots enter at least this far from the player.
+const FAIR_DISTANCE: f32 = 12.0;
+/// A patrolling bot this close to a stop goes on to the next.
+const PATROL_STOP: f32 = 3.0;
 const AGGRO_RANGE: f32 = 13.0;
 pub const FLOODLIGHT_RANGE: f32 = 7.5;
 const FLOODLIGHT_SPEED: f32 = 0.55;
@@ -170,6 +174,8 @@ pub struct Enemy {
     pub slowed: bool,
     /// A stalker still on its way to the aisles.
     pub flanking: bool,
+    /// Leg of the patrol route a bot is on, in a campaign.
+    patrol: usize,
     knock: Vec2,
     attack_cd: f32,
 }
@@ -329,6 +335,8 @@ pub struct Navigation {
     drone: Option<FlowField>,
     aisle: Option<FlowField>,
     barricade: Option<FlowField>,
+    /// One per stop of the patrol route, set while a bot is heading there.
+    patrol: Vec<Option<FlowField>>,
 }
 
 // ---- Wave director ---------------------------------------------------------------------------
@@ -461,12 +469,18 @@ impl GameSim {
     }
 
     fn pick_spawn_point(&mut self, kind: BotKind) -> Vec3 {
-        let docks: Vec<Vec3> = self
+        let player = self.player.pos;
+        // A campaign never drops a bot on top of the player.
+        let fair = self.mission.is_some();
+        let mut docks: Vec<Vec3> = self
             .world
             .alive()
             .filter(|e| e.kind == EntityKind::ChargerDock)
             .map(|e| Vec3::new(e.pos.x - e.half.x - 1.2, 0.0, e.pos.z))
             .collect();
+        if fair {
+            docks.retain(|p| flat_distance(*p, player) > FAIR_DISTANCE);
+        }
         const GATES: [Vec3; 5] = [
             Vec3::new(-29.0, 0.0, -29.0),
             Vec3::new(29.0, 0.0, -29.0),
@@ -479,7 +493,10 @@ impl GameSim {
             return [GATES[0], GATES[1], GATES[4]][self.rng.gen_range(0..3)];
         }
         let from_gate = docks.is_empty() || (self.director.shift > 1 && self.rng.gen_bool(0.35));
-        if from_gate {
+        if from_gate && fair {
+            let far = |g: &Vec3| flat_distance(*g, player);
+            GATES.into_iter().max_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(GATES[0])
+        } else if from_gate {
             GATES[self.rng.gen_range(0..GATES.len())]
         } else {
             docks[self.rng.gen_range(0..docks.len())]
@@ -503,6 +520,7 @@ impl GameSim {
             flash: 0.0,
             slowed: false,
             flanking: kind == BotKind::ArcStalker,
+            patrol: id as usize,
             knock: Vec2::ZERO,
             attack_cd: 0.4,
         });
@@ -607,7 +625,8 @@ impl GameSim {
             .filter(|e| e.is_built(BuildableType::Barricade))
             .map(|e| (e.id, e.pos))
             .collect();
-        self.refresh_navigation(dt, siren_pos, generator.map(|g| g.1), &turrets, &barricades);
+        let route = self.patrol_route();
+        self.refresh_navigation(dt, siren_pos, generator.map(|g| g.1), &turrets, &barricades, &route);
 
         let blackout = !self.power.online();
         let lights: Vec<Vec3> = self.powered_floodlights().collect();
@@ -699,6 +718,13 @@ impl GameSim {
                     } else {
                         heading = steer(&self.nav.barricade, e.pos, pos);
                     }
+                } else if !route.is_empty() {
+                    let mut leg = e.patrol % route.len();
+                    if flat_distance(route[leg], e.pos) < PATROL_STOP {
+                        leg = (leg + 1) % route.len();
+                    }
+                    e.patrol = leg;
+                    heading = steer(self.nav.patrol.get(leg).unwrap_or(&None), e.pos, route[leg]);
                 } else if let Some((id, pos)) = generator {
                     if touching(id) {
                         victim = Some(id);
@@ -819,10 +845,12 @@ impl GameSim {
         generator: Option<Vec3>,
         turrets: &[Vec3],
         barricades: &[(u32, Vec3)],
+        route: &[Vec3],
     ) {
         self.nav.timer -= dt;
         let siren_changed = siren.is_some() != self.nav.siren.is_some();
-        if self.nav.timer > 0.0 && !siren_changed {
+        let route_changed = route.len() != self.nav.patrol.len();
+        if self.nav.timer > 0.0 && !siren_changed && !route_changed {
             return;
         }
         self.nav.timer = 0.35;
@@ -831,6 +859,17 @@ impl GameSim {
         self.nav.siren = siren.map(|p| FlowField::new(world, p));
         self.nav.player = Some(FlowField::new(world, player));
         self.nav.generator = generator.map(|p| FlowField::new(world, p));
+
+        // A bot that has just changed legs walks straight until the next refresh.
+        let mut legs = vec![false; route.len()];
+        if !route.is_empty() {
+            self.enemies.iter().for_each(|e| legs[e.patrol % route.len()] = true);
+        }
+        self.nav.patrol = route
+            .iter()
+            .zip(legs)
+            .map(|(stop, walked)| walked.then(|| FlowField::new(world, *stop)))
+            .collect();
 
         // Archetype fields are only worth their cost while someone follows them.
         let any = |f: fn(&Enemy) -> bool| self.enemies.iter().any(f);

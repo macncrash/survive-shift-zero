@@ -94,6 +94,8 @@ const SOUNDS = {
     fm(2.76, 4, [150, 95], 0.8, 5, 0.4),
     noise('band', [4800, 1500], 1.6, 1.8, 0.4, { delay: 0.05, attack: 0.05 }),
   ],
+  chime: () =>
+    [523.3, 659.3, 784, 1046.5].map((f, i) => tone('sine', [f, f], 0.6, 5.5, 0.2, { delay: i * 0.11, attack: 0.006 })),
   grid_surge: () => [
     tone('saw', [58, 232], 1.1, 0.8, 0.26, { filter: 'low', cutoff: [500, 3800], attack: 0.25 }),
     noise('band', [5200, 1800], 0.35, 9, 0.35, { delay: 0.9 }),

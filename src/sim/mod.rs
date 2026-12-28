@@ -2,11 +2,15 @@
 //!
 //! `GameSim::step` advances the world; `build_render_frame` and `build_hud_snapshot` describe
 //! it to the renderer and the web HUD. The floor lives in `world`, power and machines in
-//! `factory`, bots plus the wave director in `enemies`, and facility events in `hazards`.
+//! `factory`, bots plus the wave director in `enemies`, facility events in `hazards`, and the
+//! Escape Protocol campaign in `mission`.
 
 mod enemies;
 mod factory;
 mod hazards;
+mod mission;
+#[cfg(test)]
+mod mission_tests;
 mod parts;
 #[cfg(test)]
 mod threat_tests;
@@ -18,6 +22,7 @@ use enemies::{flat_distance, Director, Enemy, Navigation, MAX_SHIFTS};
 use factory::{conveyor_cargo_pose, conveyor_progress, PowerGrid, MAX_FUEL, TURRET_MIN_CHARGE};
 use glam::{Vec2, Vec3};
 use hazards::{Hazards, Surge};
+use mission::{Mission, BEACON_HOLD, RESTART_FUEL, STAGES};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use world::{ray_aabb, Entity, World};
@@ -34,8 +39,12 @@ const GRAVITY: f32 = 15.0;
 /// Radians per pixel of mouse travel.
 const LOOK_SENSITIVITY: f32 = 0.0022;
 /// Radians per second at full deflection of the look stick.
-const STICK_YAW_RATE: f32 = 2.4;
-const STICK_PITCH_RATE: f32 = 1.8;
+const STICK_YAW_RATE: f32 = 3.8;
+const STICK_PITCH_RATE: f32 = 2.6;
+/// Aim magnetism: the stick turns this much slower while the crosshair is over a bot or
+/// something usable, out to the given distance.
+const AIM_ASSIST_RATE: f32 = 0.58;
+const AIM_ASSIST_RANGE: f32 = 16.0;
 /// Rumble from events in the world is full up to the near distance and gone at the far one.
 const RUMBLE_NEAR: f32 = 3.0;
 const RUMBLE_FAR: f32 = 18.0;
@@ -79,6 +88,8 @@ pub struct InputState {
     /// Look rate in -1..=1, right and up.
     pub look_x: f32,
     pub look_y: f32,
+    /// The player is on a controller rather than the keyboard and mouse.
+    pub controller_active: bool,
     pub mouse_dx: f32,
     pub mouse_dy: f32,
     pub primary_pressed: bool,
@@ -103,6 +114,7 @@ impl InputState {
             move_z: self.move_z,
             look_x: self.look_x,
             look_y: self.look_y,
+            controller_active: self.controller_active,
             ..Default::default()
         };
     }
@@ -192,6 +204,10 @@ struct Aim {
 pub struct GameSim {
     manifest: SimReadyManifest,
     mode: GameMode,
+    play_mode: PlayMode,
+    settings: ControllerSettings,
+    /// Progress through the campaign; `None` in an endless run.
+    mission: Option<Mission>,
     /// Every random outcome of the run follows from this and the input.
     seed: u64,
     rng: StdRng,
@@ -243,6 +259,14 @@ impl GameSim {
             .with_context(|| format!("loading asset manifest {}", path.display()))
     }
 
+    /// Like `new`, set to the endless wave mode.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_endless(assets_dir: &std::path::Path) -> Result<Self> {
+        let mut sim = Self::new(assets_dir)?;
+        sim.set_play_mode(PlayMode::Endless);
+        Ok(sim)
+    }
+
     pub fn from_manifest_json(json: &str) -> Result<Self> {
         let manifest: SimReadyManifest =
             serde_json::from_str(json).context("parsing asset manifest")?;
@@ -258,14 +282,17 @@ impl GameSim {
                 meta.dimensions
             );
         }
-        Ok(Self::fresh(manifest, GameMode::Title, new_seed()))
+        Ok(Self::fresh(manifest, GameMode::Title, new_seed(), PlayMode::default()))
     }
 
-    fn fresh(manifest: SimReadyManifest, mode: GameMode, seed: u64) -> Self {
-        GameSim {
+    fn fresh(manifest: SimReadyManifest, mode: GameMode, seed: u64, play_mode: PlayMode) -> Self {
+        let mut sim = GameSim {
             world: World::new(&manifest),
             manifest,
             mode,
+            play_mode,
+            settings: ControllerSettings::default(),
+            mission: None,
             seed,
             rng: StdRng::seed_from_u64(seed),
             time: 0.0,
@@ -311,7 +338,40 @@ impl GameSim {
             sounds: Vec::new(),
             particles: Vec::new(),
             beams: Vec::new(),
+        };
+        if play_mode == PlayMode::Escape {
+            sim.begin_mission();
         }
+        sim
+    }
+
+    /// Replace the run with a new one, keeping the player's choices.
+    fn renew(&mut self, mode: GameMode, seed: u64) {
+        let settings = self.settings;
+        *self = Self::fresh(self.manifest.clone(), mode, seed, self.play_mode);
+        self.settings = settings;
+    }
+
+    pub fn play_mode(&self) -> PlayMode {
+        self.play_mode
+    }
+
+    /// Choose the kind of run to start. Only the title screen offers the choice.
+    pub fn set_play_mode(&mut self, play_mode: PlayMode) {
+        if self.mode == GameMode::Title && play_mode != self.play_mode {
+            self.play_mode = play_mode;
+            let time = self.time;
+            self.renew(GameMode::Title, new_seed());
+            self.time = time; // the title camera carries on
+        }
+    }
+
+    pub fn controller_settings(&self) -> ControllerSettings {
+        self.settings
+    }
+
+    pub fn set_controller_settings(&mut self, settings: ControllerSettings) {
+        self.settings = settings.sanitized();
     }
 
     pub fn mode(&self) -> GameMode {
@@ -326,7 +386,7 @@ impl GameSim {
             GameMode::Paused => self.resume_game(),
             GameMode::Playing => return,
         }
-        self.toast("Fuel the generator and build defenses before lockdown", "info");
+        self.welcome();
     }
 
     pub fn pause_game(&mut self) {
@@ -343,13 +403,29 @@ impl GameSim {
     }
 
     pub fn restart_game(&mut self) {
-        *self = Self::fresh(self.manifest.clone(), GameMode::Playing, new_seed());
+        self.renew(GameMode::Playing, new_seed());
+        self.welcome();
+    }
+
+    /// Leave a paused or finished run for the title screen.
+    pub fn return_to_title(&mut self) {
+        if self.mode != GameMode::Playing {
+            self.renew(GameMode::Title, new_seed());
+        }
+    }
+
+    fn welcome(&mut self) {
+        let text = match self.play_mode {
+            PlayMode::Escape => "Explore freely: no hostiles until the power is back",
+            PlayMode::Endless => "Fuel the generator and build defenses before lockdown",
+        };
+        self.toast(text, "info");
     }
 
     /// Start over in the current mode with a chosen seed. The same seed, input and step
     /// lengths always play out the same way.
     pub fn reseed(&mut self, seed: u64) {
-        *self = Self::fresh(self.manifest.clone(), self.mode, seed);
+        self.renew(self.mode, seed);
     }
 
     pub fn seed(&self) -> u64 {
@@ -488,7 +564,11 @@ impl GameSim {
             self.update_enemies(dt);
         }
         if self.mode == GameMode::Playing {
-            self.update_director(dt);
+            if self.mission.is_some() {
+                self.update_mission(dt);
+            } else {
+                self.update_director(dt);
+            }
         }
     }
 
@@ -506,9 +586,12 @@ impl GameSim {
     }
 
     fn apply_actions(&mut self, dt: f32, input: &InputState) {
+        let magnetic = input.controller_active && self.settings.aim_assist && self.aim_is_sticky();
+        let stick = self.settings.sensitivity * if magnetic { AIM_ASSIST_RATE } else { 1.0 } * dt;
+        let look_y = if self.settings.invert_y { -input.look_y } else { input.look_y };
         let p = &mut self.player;
-        p.yaw -= input.mouse_dx * LOOK_SENSITIVITY + input.look_x * STICK_YAW_RATE * dt;
-        let pitch_up = input.look_y * STICK_PITCH_RATE * dt - input.mouse_dy * LOOK_SENSITIVITY;
+        p.yaw -= input.mouse_dx * LOOK_SENSITIVITY + input.look_x * STICK_YAW_RATE * stick;
+        let pitch_up = look_y * STICK_PITCH_RATE * stick - input.mouse_dy * LOOK_SENSITIVITY;
         p.pitch = (p.pitch + pitch_up).clamp(-MAX_PITCH, MAX_PITCH);
         if let Some(slot) = input.select_slot {
             self.select_slot(slot);
@@ -565,8 +648,12 @@ impl GameSim {
         }
 
         let grid_online = self.power.online();
+        // Exploring the dark plant must not run into a dead flashlight.
+        let exploring = self.exploring();
         let p = &mut self.player;
-        if p.flashlight_on {
+        if p.flashlight_on && exploring {
+            // No drain.
+        } else if p.flashlight_on {
             p.flashlight_battery = (p.flashlight_battery - 0.8 * dt).max(0.0);
             p.flashlight_on = p.flashlight_battery > 0.0;
         } else if grid_online {
@@ -654,6 +741,13 @@ impl GameSim {
         bot.chain(prop).min_by(|a, b| a.dist.total_cmp(&b.dist))
     }
 
+    /// The crosshair is on a bot or something usable, near enough to matter.
+    fn aim_is_sticky(&self) -> bool {
+        self.aim.filter(|a| a.dist <= AIM_ASSIST_RANGE).is_some_and(|a| {
+            a.enemy || self.world.get(a.id).is_some_and(|e| e.kind != EntityKind::Decor)
+        })
+    }
+
     /// Entity under the crosshair and close enough to touch.
     fn reachable(&self) -> Option<&Entity> {
         let aim = self.aim.filter(|a| !a.enemy && a.dist <= REACH)?;
@@ -735,7 +829,12 @@ impl GameSim {
         match kind {
             EntityKind::GeneratorMain => self.service_generator(),
             EntityKind::Breaker if self.hazards.on_fire() => self.smother_fire(),
+            EntityKind::Breaker if self.exploring() && self.power.fuel < RESTART_FUEL => {
+                self.toast("Breaker will not hold: refuel the generator first", "warn");
+            }
+            EntityKind::Breaker if self.extraction_ready() => self.start_extraction(),
             EntityKind::Breaker => self.reset_breaker(),
+            EntityKind::Interlock => self.release_interlock(id),
             EntityKind::Siren if cooldown > 0.0 => {
                 self.toast(format!("Siren recharging: {cooldown:.0}s"), "warn");
             }
@@ -826,6 +925,18 @@ impl GameSim {
     fn inject_battery(&mut self) {
         if self.resources.batteries <= 0 {
             self.toast("No batteries to inject", "warn");
+            return;
+        }
+        if self.mission.is_some() {
+            if self.boost_extraction() {
+                self.resources.batteries -= 1;
+                self.sound(SoundEvent::Build);
+                self.toast("Battery patched in: beacon charges 25% faster", "good");
+            } else if self.beacon_armed() {
+                self.toast("Beacon is charging as fast as it can", "info");
+            } else {
+                self.toast("Save batteries: they speed up the extraction", "info");
+            }
             return;
         }
         self.resources.batteries -= 1;
@@ -968,9 +1079,13 @@ impl GameSim {
     }
 
     fn add_beacon(&mut self, amount: f32) {
-        self.beacon = (self.beacon + amount).min(100.0);
+        let limit = if self.beacon_armed() { 100.0 } else { BEACON_HOLD };
+        self.beacon = (self.beacon + amount).min(limit);
         if self.beacon >= 100.0 {
-            self.win("Extraction beacon fully charged!");
+            self.win(match self.play_mode {
+                PlayMode::Escape => "VICTORY: PLANT ESCAPED!",
+                PlayMode::Endless => "Extraction beacon fully charged!",
+            });
         }
     }
 
@@ -1049,6 +1164,7 @@ impl GameSim {
 
     /// Describe the current frame. Queued particles and beams are handed over once.
     pub fn build_render_frame(&mut self) -> RenderFrame {
+        let lit = self.lit();
         let is_title = self.mode == GameMode::Title;
         let look_at = Vec3::new(0.0, 1.0, -2.5);
         let (camera, yaw, pitch) = if is_title {
@@ -1087,8 +1203,8 @@ impl GameSim {
             swing_is_drill: self.swing_is_drill,
             walk_bob_phase: self.player.bob_phase,
             walk_speed_norm: self.player.speed_norm,
-            grid_online: self.power.online(),
-            power_efficiency: self.power.efficiency(),
+            grid_online: lit,
+            power_efficiency: if self.power.online() == lit { self.power.efficiency() } else { 1.0 },
             wave_active: self.director.phase == ShiftPhase::Wave,
             siren_active: self.siren_timer > 0.0,
             instances: self.render_instances(),
@@ -1106,8 +1222,13 @@ impl GameSim {
         }
     }
 
+    /// The plant looks powered. The title screen always shows it at its best.
+    fn lit(&self) -> bool {
+        self.power.online() || self.mode == GameMode::Title
+    }
+
     fn render_instances(&self) -> Vec<RenderInstance> {
-        let online = self.power.online();
+        let online = self.lit();
         let pulse = 0.5 + 0.5 * (self.time * 4.0).sin();
         let mut out = Vec::with_capacity(self.world.entities.len() + self.enemies.len() + 8);
         for e in self.world.alive() {
@@ -1116,7 +1237,12 @@ impl GameSim {
                 EntityKind::ChargerDock => [0.55 + 0.35 * pulse, 0.04, 0.03],
                 EntityKind::Siren if self.siren_timer > 0.0 => [1.2 * pulse, 0.08, 0.04],
                 EntityKind::Breaker if self.hazards.on_fire() => [2.0 + 1.5 * pulse, 0.6, 0.05],
-                EntityKind::Breaker if self.power.tripped => [0.8 * pulse, 0.1, 0.0],
+                EntityKind::Interlock => {
+                    let glow = if e.interlock.is_some_and(|i| i.released) { 0.35 } else { 0.35 * pulse };
+                    e.interlock.map_or([0.0; 3], |i| i.color().map(|v| v * glow))
+                }
+                EntityKind::Breaker if self.extraction_ready() => [0.9 * pulse, 0.65 * pulse, 0.1],
+                EntityKind::Breaker if self.power.tripped && !online => [0.8 * pulse, 0.1, 0.0],
                 EntityKind::Breaker | EntityKind::GeneratorMain if online => [0.03, 0.08, 0.05],
                 EntityKind::Vending if online => [0.10, 0.09, 0.07],
                 EntityKind::Drum if e.fuse.is_some() => [1.4 * pulse, 0.35 * pulse, 0.0],
@@ -1190,6 +1316,7 @@ impl GameSim {
         for e in &self.enemies {
             parts::push_bot_blocks(&mut out, e, self.time);
         }
+        self.push_mission_blocks(&mut out);
         out
     }
 
@@ -1214,7 +1341,11 @@ impl GameSim {
             dir: [0.0; 3],
             spot_cos: -1.0,
         };
-        let online = self.power.online();
+        let online = self.lit();
+        // Power coming back on makes the roof lights flare and settle.
+        let flare = self.mission.as_ref().map_or(1.0, |m| {
+            1.0 + 0.5 * m.flare * (0.6 + 0.4 * (self.time * 31.0).sin())
+        });
         let mut lights = Vec::with_capacity(MAX_LIGHTS + 8);
 
         if self.player.flashlight_on && self.mode != GameMode::Title {
@@ -1241,10 +1372,10 @@ impl GameSim {
                 _ => 1.0,
             };
             lights.push(if online {
-                let sag = self.power.efficiency();
+                let sag = if self.power.online() { self.power.efficiency() } else { 1.0 };
                 // Steady at full supply, increasingly unstable as the grid browns out.
                 let flicker = 1.0 - (0.03 + 0.5 * (1.0 - sag)) * (0.5 + 0.5 * phase.sin());
-                point(pos, [1.0, 0.93, 0.8], 24.0 * sag * flicker * surge, 24.0)
+                point(pos, [1.0, 0.93, 0.8], 24.0 * sag * flicker * surge * flare, 24.0)
             } else {
                 let glow = 0.75 + 0.25 * (self.time * 2.0 + i as f32).sin();
                 point(pos, [1.0, 0.16, 0.1], 4.0 * glow, 18.0)
@@ -1328,13 +1459,14 @@ impl GameSim {
     pub fn stats(&self) -> GameStats {
         let victory = self.mode == GameMode::Victory;
         GameStats {
-            score: self.stats.shift_score(self.director.shift, self.beacon, victory),
+            score: self.stats.shift_score(self.shift_number(), self.beacon, victory),
             ..self.stats.clone()
         }
     }
 
+    /// The shift, or the stage of a campaign.
     pub fn shift_number(&self) -> u32 {
-        self.director.shift
+        self.mission.as_ref().map_or(self.director.shift, |m| m.stage)
     }
 
     /// The controller and leaderboard belong to the host, which fills in those fields.
@@ -1342,6 +1474,8 @@ impl GameSim {
         let p = &self.player;
         HudSnapshot {
             mode: self.mode,
+            play_mode: self.play_mode,
+            mission: self.mission_status(),
             hp: p.hp.ceil() as i32,
             max_hp: PLAYER_MAX_HP as i32,
             stamina: p.stamina.round() as i32,
@@ -1360,10 +1494,14 @@ impl GameSim {
                 efficiency: self.power.efficiency(),
             },
             shift: ShiftState {
-                shift_number: self.director.shift,
-                max_shifts: MAX_SHIFTS,
+                shift_number: self.shift_number(),
+                max_shifts: if self.mission.is_some() { STAGES } else { MAX_SHIFTS },
                 phase: self.director.phase,
-                phase_timer: self.director.timer.max(0.0),
+                // A campaign has no clock but the extraction's.
+                phase_timer: match &self.mission {
+                    Some(_) => self.extraction_left(),
+                    None => self.director.timer.max(0.0),
+                },
                 enemies_remaining: self.enemies.len(),
                 enemies_to_spawn: self.director.queue.len(),
                 beacon_charge: self.beacon,
@@ -1387,6 +1525,8 @@ impl GameSim {
             controller_kind: ControllerKind::None,
             controller_name: None,
             controller_active: false,
+            controller_settings: self.settings,
+            pad_debug: None,
             top_scores: Vec::new(),
             is_new_high_score: false,
         }
@@ -1403,6 +1543,8 @@ impl GameSim {
                 EntityKind::GeneratorMain => "generator",
                 EntityKind::ChargerDock => "dock",
                 EntityKind::LootCrate => "loot",
+                EntityKind::Interlock if e.interlock.is_some_and(|i| i.released) => "interlock_open",
+                EntityKind::Interlock => "interlock",
                 EntityKind::BuiltStructure if e.is_built(BuildableType::Turret) => "turret",
                 EntityKind::BuiltStructure if e.is_built(BuildableType::AuxGenerator) => "generator",
                 _ => return None,
@@ -1423,7 +1565,9 @@ impl GameSim {
                 blip(e.pos, kind)
             });
         let leak = self.hazards.rupture.map(|r| blip(r.at, "hazard"));
-        leak.into_iter().chain(props).chain(bots).collect()
+        let objective = self.mission_status().and_then(|m| m.waypoint);
+        let objective = objective.map(|p| blip(Vec3::from(p), "objective"));
+        leak.into_iter().chain(props).chain(bots).chain(objective).collect()
     }
 
     fn scanned_target(&self) -> Option<ScannedTarget> {
@@ -1474,13 +1618,21 @@ impl GameSim {
         let tool = self.active_slot <= 2;
         let prompt = match e.kind {
             EntityKind::GeneratorMain => {
-                let inject = tool && self.resources.batteries > 0;
+                let inject = tool && self.resources.batteries > 0 && self.beacon_armed();
+                let gain = match self.mission {
+                    Some(_) => "[RMB] Inject battery (beacon +25% faster)".to_string(),
+                    None => format!("[RMB] Inject battery (+{BATTERY_BEACON:.0}% beacon)"),
+                };
                 return (
                     format!("[E] Refuel ({} cans)", self.resources.fuel_cans),
-                    inject.then(|| format!("[RMB] Inject battery (+{BATTERY_BEACON:.0}% beacon)")),
+                    inject.then_some(gain),
                 );
             }
             EntityKind::Breaker if self.hazards.on_fire() => "[E] SMOTHER FIRE".to_string(),
+            EntityKind::Breaker if self.exploring() && self.power.fuel < RESTART_FUEL => {
+                "Refuel the generator first".to_string()
+            }
+            EntityKind::Breaker if self.extraction_ready() => "[E] START EXTRACTION".to_string(),
             EntityKind::Breaker if self.power.tripped => "[E] RESET BREAKER".to_string(),
             EntityKind::Breaker => "Breaker nominal".to_string(),
             EntityKind::Siren | EntityKind::Vending if e.cooldown > 0.0 => {
@@ -1517,6 +1669,13 @@ impl GameSim {
                 };
                 return (main, tool.then(|| "[RMB] Recycle (50% refund)".to_string()));
             }
+            EntityKind::Interlock => match (&self.mission, e.interlock) {
+                (_, Some(lock)) if lock.released => "Interlock released",
+                (Some(m), _) if m.stage < 3 => "Interlock on standby (Stage 3)",
+                _ if !self.power.online() => "Interlock needs grid power",
+                _ => "[E] RELEASE INTERLOCK",
+            }
+            .to_string(),
             EntityKind::Decor => "SimReady asset".to_string(),
         };
         (prompt, None)
@@ -1534,7 +1693,7 @@ mod tests {
 
     pub(super) fn sim() -> GameSim {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        let mut sim = GameSim::new(&assets).expect("manifest loads");
+        let mut sim = GameSim::new_endless(&assets).expect("manifest loads");
         sim.start_game();
         sim
     }

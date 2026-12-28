@@ -18,6 +18,11 @@
         <div class="row mono" id="score-row"><span>SCORE</span><b id="score"></b></div>
         <div id="zone" class="mono"></div>
       </div>
+      <div class="panel" id="mission" hidden>
+        <div class="row"><b id="mission-title"></b><span id="mission-progress" class="mono"></span></div>
+        <div class="row"><span id="mission-objective" role="status"></span><b id="mission-distance" class="mono"></b></div>
+        <div id="mission-hint"></div>
+      </div>
       <div class="panel" id="radar-panel"><canvas id="radar"></canvas></div>
     </section>
 
@@ -62,7 +67,13 @@
     <div id="hero">
       <div class="badge mono">RUST + WEBGPU &bull; 26 NVIDIA SIMREADY ASSETS (CC-BY-4.0)</div>
       <h1>SURVIVE<small>// SHIFT ZERO</small></h1>
-      <p>Assembly Plant #9 has gone dark and its machines have turned. Keep the generator fed, fortify the floor, and charge the extraction beacon before the last shift ends.</p>
+      <p>Assembly Plant #9 has gone dark and its machines have turned. Bring the power back, fortify the floor, and charge the extraction beacon to get out.</p>
+      <div id="modes" role="group" aria-label="Play mode">
+        <button data-playmode="escape" id="mode-escape">ESCAPE PROTOCOL</button>
+        <button data-playmode="endless" id="mode-endless">ENDLESS SHIFT</button>
+      </div>
+      <span class="pad-only mono">D-PAD &larr;&rarr;</span>
+      <p id="mode-text"></p>
       <button class="primary" data-action="play"><span class="pad-only confirm"></span>ENTER FACTORY FLOOR</button>
       <dl id="controls" class="legend mono">
         <dt>WASD</dt><dd>Move</dd>            <dt>LMB</dt><dd>Strike / place</dd>
@@ -88,8 +99,8 @@
         <div class="row"><span>FINAL SCORE</span><b id="final-score"></b></div>
         <div id="high-score">&#9733; NEW HIGH SCORE &#9733;</div>
       </div>
-      <dl class="mono">
-        <dt>SHIFT REACHED</dt><dd id="stat-shift"></dd>
+      <dl id="stats" class="mono">
+        <dt id="stat-shift-label">SHIFT REACHED</dt><dd id="stat-shift"></dd>
         <dt>TIME SURVIVED</dt><dd id="stat-time"></dd>
         <dt>BOTS DESTROYED</dt><dd id="stat-bots"></dd>
         <dt>STRUCTURES BUILT</dt><dd id="stat-built"></dd>
@@ -98,7 +109,21 @@
       <div id="modal-actions">
         <button class="primary" id="resume" data-action="resume"><span class="pad-only confirm"></span>RESUME SHIFT</button>
         <button id="restart" data-action="restart">RESTART</button>
+        <button id="menu" data-action="menu">TITLE</button>
       </div>
+      <section id="settings" aria-labelledby="settings-title">
+        <div class="row"><h3 id="settings-title">CONTROLLER &amp; LOOK SETTINGS</h3><span id="pad-mapping" class="mono"></span></div>
+        <label class="row" for="set-sensitivity"><span>LOOK SENSITIVITY</span><b id="sensitivity-value" class="mono"></b></label>
+        <input type="range" id="set-sensitivity" min="0.5" max="2.5" step="0.1" value="1">
+        <div class="row"><span id="invert-label">INVERT LOOK Y</span><button class="switch mono" id="set-invertY" data-setting="invertY" role="switch" aria-labelledby="invert-label"></button></div>
+        <div class="row"><span id="assist-label">AIM ASSIST</span><button class="switch mono" id="set-aimAssist" data-setting="aimAssist" role="switch" aria-labelledby="assist-label"></button></div>
+        <div id="sticks" class="mono" hidden>
+          <div class="trigger"><span>L2</span><div class="bar"><i id="pad-l2"></i></div></div>
+          <figure><div class="stick"><i id="pad-left"></i></div><figcaption>MOVE</figcaption></figure>
+          <figure><div class="stick"><i id="pad-right"></i></div><figcaption>LOOK</figcaption></figure>
+          <div class="trigger"><span>R2</span><div class="bar"><i id="pad-r2"></i></div></div>
+        </div>
+      </section>
       <dl class="legend pad-legend mono"></dl>
     </div>
   </main>

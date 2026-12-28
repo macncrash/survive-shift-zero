@@ -126,9 +126,84 @@
       const row = el(list, 'li', { className: entry.victory ? 'won' : '' });
       el(row, 'span', { textContent: i + 1 });
       el(row, 'span', { textContent: entry.callsign });
-      el(row, 'span', { textContent: entry.victory ? 'ESCAPED' : `SHIFT ${entry.shift}` });
+      el(row, 'span', { textContent: entry.victory ? 'ESCAPED' : `${entry.playMode === 'escape' ? 'STAGE' : 'SHIFT'} ${entry.shift}` });
       el(row, 'b', { textContent: points(entry.score) });
     });
+  }
+
+  // ---- Play mode ----
+
+  const MODE_TEXT = {
+    escape: 'Explore at your own pace, automate power, unlock 3 sector interlocks & extract.',
+    endless: 'Classic 5-shift escalating rogue-bot defense for high scores.',
+  };
+
+  function updatePlayMode(playMode) {
+    if (!changed('playMode', playMode)) return;
+    for (const name of Object.keys(MODE_TEXT)) {
+      toggle(`mode-${name}`, 'on', name === playMode);
+      $(`mode-${name}`).setAttribute('aria-pressed', name === playMode);
+    }
+    text('mode-text', MODE_TEXT[playMode]);
+  }
+
+  // ---- Look settings: the simulation applies them, the browser build remembers them ----
+
+  const SETTINGS_KEY = 'survive-shift-zero.settings';
+  let settings = { sensitivity: 1, invertY: false, aimAssist: true };
+  let dragging = false; // do not move the slider under the player's hand
+  const slider = $('set-sensitivity');
+
+  function showSettings() {
+    slider.value = settings.sensitivity;
+    text('sensitivity-value', `${settings.sensitivity.toFixed(1)}\u00d7`);
+    for (const name of ['invertY', 'aimAssist']) {
+      text(`set-${name}`, settings[name] ? 'ON' : 'OFF');
+      toggle(`set-${name}`, 'on', settings[name]);
+      $(`set-${name}`).setAttribute('aria-checked', settings[name]);
+    }
+  }
+
+  function changeSettings(change) {
+    settings = { ...settings, ...change };
+    showSettings();
+    post({ type: 'settings', ...settings });
+    if (!inBrowser) return;
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {}
+  }
+
+  function loadSettings() {
+    showSettings();
+    if (!inBrowser) return;
+    try {
+      const { sensitivity, invertY, aimAssist } = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {};
+      if (Number.isFinite(sensitivity)) changeSettings({ sensitivity, invertY: invertY === true, aimAssist: aimAssist !== false });
+    } catch {} // blocked or damaged storage leaves the defaults
+  }
+
+  slider.addEventListener('input', () => changeSettings({ sensitivity: Number(slider.value) }));
+  slider.addEventListener('pointerdown', () => (dragging = true));
+  window.addEventListener('pointerup', () => (dragging = false));
+
+  function updateSettings({ controllerSettings, padDebug }) {
+    if (!dragging && changed('settings', JSON.stringify(controllerSettings))) {
+      settings = { ...controllerSettings };
+      showSettings();
+    }
+    hide('sticks', !padDebug);
+    text('pad-mapping', padDebug ? padDebug.mapping.toUpperCase() : 'NO CONTROLLER');
+    toggle('pad-mapping', 'none', !padDebug);
+    if (!padDebug) return;
+    const dot = (id, x, y) => {
+      const at = `translate(${(x * 17).toFixed(1)}px, ${(-y * 17).toFixed(1)}px)`;
+      if (changed(id, at)) $(id).style.transform = at;
+    };
+    dot('pad-left', padDebug.lx, padDebug.ly);
+    dot('pad-right', padDebug.rx, padDebug.ry);
+    fill('pad-l2', padDebug.l2);
+    fill('pad-r2', padDebug.r2);
   }
 
   // ---- Generated widgets ----
@@ -198,9 +273,26 @@
     generator: ['#4ade80', 3.5],
     dock: ['#fb923c', 3],
     loot: ['#a3a08f', 1.5],
+    interlock: ['#f59e0b', 5],
+    interlock_open: ['#10b981', 5],
+    objective: ['#fde047', 7],
   };
+  const DIAMONDS = new Set(['interlock', 'interlock_open', 'objective']);
   const canvas = $('radar');
   const ctx = canvas.getContext('2d');
+
+  /** Arrowhead inside the rim, for an objective beyond the radar's range. */
+  function drawPointer(angle, color) {
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(RADAR.radius - 12, 0);
+    ctx.lineTo(RADAR.radius - 21, -5);
+    ctx.lineTo(RADAR.radius - 21, 5);
+    ctx.fill();
+    ctx.restore();
+  }
 
   function drawRadar(s) {
     const { size, radius, range, wall } = RADAR;
@@ -252,18 +344,32 @@
     ctx.restore();
 
     for (const blip of s.radarBlips) {
-      const [color, r] = BLIPS[blip.type] || BLIPS.loot;
+      const [color, base] = BLIPS[blip.type] || BLIPS.loot;
+      const objective = blip.type === 'objective';
+      const r = objective ? base + 1.5 * Math.sin(performance.now() / 180) : base;
       let [x, y] = project(blip.x - s.playerX, blip.z - s.playerZ);
       const dist = Math.hypot(x, y);
       if (dist > radius - 3) {
         if (blip.type === 'loot') continue;
         x *= (radius - 3) / dist; // hold important contacts on the rim
         y *= (radius - 3) / dist;
+        if (objective) drawPointer(Math.atan2(y, x), color);
       }
-      ctx.fillStyle = color;
+      ctx.fillStyle = ctx.strokeStyle = color;
       ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
+      if (DIAMONDS.has(blip.type)) {
+        for (const [dx, dy] of [[0, -r], [r, 0], [0, r], [-r, 0]]) ctx.lineTo(x + dx, y + dy);
+        ctx.closePath();
+      } else {
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+      }
+      // The objective is an outline, so that whatever it marks shows inside it.
+      if (objective) {
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.fill();
+      }
     }
 
     const [nx, ny] = project(0, -range);
@@ -289,24 +395,45 @@
     victory: ['EXTRACTED', 'You made it out of Assembly Plant #9.'],
     gameover: ['SHIFT TERMINATED', 'The machines own the floor now.'],
   };
+  const ESCAPE_MODALS = {
+    paused: ['PROTOCOL PAUSED', 'The plant can wait. Take your time.'],
+    victory: ['PLANT ESCAPED', 'All interlocks released, beacon at 100%. You made it out of Assembly Plant #9.'],
+    gameover: ['PROTOCOL FAILED', 'The machines own the floor now.'],
+  };
   let mode = 'title';
 
-  function setMode(next) {
+  function setMode(next, playMode) {
     if (next === mode) return;
     mode = next;
     document.body.dataset.mode = mode;
     // A focused, hidden button must not react to Space or Enter.
     if (document.activeElement) document.activeElement.blur();
     if (MODALS[mode]) {
-      text('modal-title', MODALS[mode][0]);
-      text('modal-text', MODALS[mode][1]);
+      const [title, body] = (playMode === 'escape' ? ESCAPE_MODALS : MODALS)[mode];
+      text('modal-title', title);
+      text('modal-text', body);
+      text('stat-shift-label', playMode === 'escape' ? 'STAGE REACHED' : 'SHIFT REACHED');
       $('resume').hidden = mode !== 'paused';
       $('restart').classList.toggle('primary', mode !== 'paused');
     }
   }
 
-  function updatePhase({ shift, zoneName, sirenActiveTimer }) {
+  function updatePhase({ shift, mission, zoneName, sirenActiveTimer }) {
     const wave = shift.phase === 'wave';
+    toggle('phase', 'wave', wave);
+    toggle('phase', 'calm', mission && !wave);
+    text('zone', zoneName);
+    if (mission) {
+      const bots = shift.enemiesRemaining + shift.enemiesToSpawn;
+      const siren = sirenActiveTimer > 0 ? ` \u00b7 SIREN ${Math.ceil(sirenActiveTimer)}s` : '';
+      text('shift-label', `STAGE ${mission.stage}/${mission.totalStages}`);
+      // Only the extraction runs against a clock.
+      text('phase-clock', wave ? 'FULL IN' : '');
+      text('phase-timer', wave ? clock(shift.phaseTimer) : '');
+      const state = wave ? 'EXTRACTION' : bots ? 'PATROLS' : mission.freeExplore ? 'EXPLORATION' : 'ALL CLEAR';
+      text('phase-label', (mission.freeExplore ? `${state} \u00b7 SAFE` : bots ? `${state} \u00b7 ${bots} BOTS` : state) + siren);
+      return;
+    }
     text('shift-label', `SHIFT ${shift.shiftNumber}/${shift.maxShifts}`);
     // The same clock counts down to a lockdown and up during one.
     text('phase-clock', wave ? 'ELAPSED' : 'PREP');
@@ -314,8 +441,17 @@
     const hostiles = shift.enemiesRemaining + shift.enemiesToSpawn;
     const siren = sirenActiveTimer > 0 ? ` \u2022 SIREN ${Math.ceil(sirenActiveTimer)}s` : '';
     text('phase-label', (wave ? `LOCKDOWN \u2022 ${hostiles} BOTS` : 'LOCKDOWN INCOMING') + siren);
-    toggle('phase', 'wave', wave);
-    text('zone', zoneName);
+  }
+
+  function updateMission({ mission, playerX, playerZ }) {
+    hide('mission', !mission);
+    if (!mission) return;
+    text('mission-title', mission.title);
+    text('mission-progress', mission.progress);
+    text('mission-objective', mission.objective);
+    text('mission-hint', mission.hint);
+    const at = mission.waypoint;
+    text('mission-distance', at ? `${Math.round(Math.hypot(at[0] - playerX, at[2] - playerZ))}m` : '');
   }
 
   function updatePower({ power, shift }) {
@@ -378,7 +514,9 @@
 
   // `cursorCaptured` is false when the host could not lock the cursor and left it visible.
   window.__HUD_UPDATE__ = (s, cursorCaptured = true) => {
-    setMode(s.mode);
+    setMode(s.mode, s.playMode);
+    updatePlayMode(s.playMode);
+    updateSettings(s);
     if (changed('cursor', cursorCaptured)) document.body.classList.toggle('cursor-free', !cursorCaptured);
     const backend = s.backend.split('\u00b7')[0].trim().toUpperCase(); // drop the GPU name
     text('perf', `${s.fps || '--'} FPS \u2022 ${backend.includes('WEBGPU') ? backend : `WEBGPU ${backend}`}`);
@@ -392,6 +530,7 @@
     if (mode === 'title') return;
 
     updatePhase(s);
+    updateMission(s);
     updatePower(s);
     updateHazards(s.hazards);
     updateScanner(s.scanned);
@@ -428,7 +567,11 @@
     const button = e.target.closest('button');
     if (!button) return;
     if (button.dataset.slot) post({ type: 'slot', slot: Number(button.dataset.slot) });
-    else post({ type: button.dataset.action });
+    else if (button.dataset.setting) changeSettings({ [button.dataset.setting]: !settings[button.dataset.setting] });
+    else if (button.dataset.playmode) {
+      post({ type: 'playmode', mode: button.dataset.playmode });
+      button.blur(); // so that Enter starts the run
+    } else post({ type: button.dataset.action });
   });
 
   // ---- Input bridge: WKWebView may own focus, so the host needs its events ----
@@ -463,5 +606,6 @@
   window.addEventListener('contextmenu', (e) => e.preventDefault());
 
   loadScores();
+  loadSettings();
   post({ type: 'ready' });
 })();
