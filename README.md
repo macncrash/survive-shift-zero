@@ -27,6 +27,19 @@ Watch [`media/survive_demo.mp4`](media/survive_demo.mp4) (1280×720 @ 30fps, ren
 
 ---
 
+## Play Modes
+
+Pick one on the title screen (click, or D-pad `←` / `→` on a controller).
+
+- **ESCAPE PROTOCOL** (default): a four-stage campaign you can finish at your own pace. An objective card shows what to do next and how far away it is; a gold diamond marks the place on the radar.
+  1. **Restore Plant Power**: find fuel, refill the generator, and reset the breaker. No clock and no hostiles.
+  2. **Automate the Bay**: build your first machine. Two scouts come to investigate, so an Arc Turret is a good choice.
+  3. **Sector Interlocks**: release the interlocks in the North, West and South sectors. Their radar diamonds turn from amber to emerald.
+  4. **Extraction**: hold the hub until the beacon reaches 100%. Batteries and auxiliary generators charge it faster.
+- **ENDLESS SHIFT**: the classic five escalating lockdown shifts, played for high scores. The shift numbers below refer to this mode.
+
+---
+
 ## Gameplay Overview
 
 You are the last night-shift engineer trapped inside **Automated Assembly Plant #9** after a grid cascade turns the facility's autonomous robots hostile.
@@ -91,8 +104,12 @@ PlayStation (DualSense, DualShock 4), Xbox and other standard gamepads work on d
 | `□` | `X` | Interact |
 | `△` | `Y` | Flashlight |
 | `○` | `B` | First-Aid Kit |
-| D-Pad `←` / `→` | D-Pad `←` / `→` | Sledgehammer / Arc Turret |
+| D-Pad `←` / `→` | D-Pad `←` / `→` | Sledgehammer / Arc Turret; switch mode on the title screen |
 | `OPTIONS` | `MENU` | Pause / Resume |
+
+The sticks use a two-zone response: fine control near the centre, fast turns at the edge. Aim assist slows the view while a bot is under the crosshair. The pause screen has **Controller & Look Settings**: look sensitivity (0.5× to 2.5×), invert look Y, aim assist, and a live view of the sticks and triggers. The browser remembers these settings; the desktop build keeps them until you quit.
+
+DualSense and DualShock 4 controllers that a browser or macOS reports without a mapping are decoded from Sony's raw layout. The pause screen shows which mapping is in use.
 
 In the browser, press any button to wake the controller. Some browsers keep audio off until the first click or key press. Rumble works in browsers that support it and on native Linux and Windows builds, but not on native macOS.
 
@@ -130,7 +147,7 @@ cargo test
 ### Headless GPU Capture & Demo Recording
 
 ```bash
-# Capture 10 staged verification PNGs + JSON report
+# Capture 11 staged verification PNGs + JSON report
 cargo run --release -- --capture-test /tmp/survive_captures
 
 # Record 40s raw WebGPU video + procedural WAV audio + HUD telemetry

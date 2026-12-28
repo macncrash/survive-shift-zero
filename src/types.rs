@@ -268,6 +268,19 @@ pub enum EntityKind {
     Extinguisher,
     ChargerDock,
     BuiltStructure,
+    /// A sector console of the Escape Protocol campaign.
+    Interlock,
+}
+
+/// What a run is about, chosen on the title screen.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayMode {
+    /// Four-stage campaign: restore power, automate, release the interlocks, extract.
+    #[default]
+    Escape,
+    /// Five escalating lockdown waves.
+    Endless,
 }
 
 /// Rogue bot archetypes. Their numbers live in `sim::enemies`.
@@ -304,6 +317,8 @@ pub enum SoundEvent {
     ArcWeld,
     PipeBurst,
     GridSurge,
+    /// An objective was completed.
+    Chime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,7 +403,7 @@ pub struct RadarBlip {
     pub z: f32,
     #[serde(rename = "type")]
     /// "enemy" | "heavy" | "drone" | "stalker" | "rover" | "turret" | "generator" | "dock" |
-    /// "loot" | "hazard"
+    /// "loot" | "hazard" | "interlock" | "interlock_open" | "objective"
     pub kind: String,
 }
 
@@ -434,13 +449,88 @@ impl GameStats {
     }
 }
 
+/// Where the player stands in the Escape Protocol campaign.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissionStatus {
+    /// 1..=4
+    pub stage: u32,
+    pub total_stages: u32,
+    pub title: String,
+    pub objective: String,
+    pub hint: String,
+    pub progress: String,
+    /// Where the objective is, for the radar, the beam and the distance readout.
+    pub waypoint: Option<[f32; 3]>,
+    /// No clock and no hostiles.
+    pub free_explore: bool,
+}
+
+/// Look settings from the pause screen. They apply to the controller's right stick.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerSettings {
+    /// Multiplies the look rate, within `SENSITIVITY`.
+    pub sensitivity: f32,
+    pub invert_y: bool,
+    /// Slow the stick down while the crosshair is over something worth aiming at.
+    pub aim_assist: bool,
+}
+
+impl ControllerSettings {
+    pub const SENSITIVITY: std::ops::RangeInclusive<f32> = 0.5..=2.5;
+
+    /// The same settings with the sensitivity forced into range.
+    pub fn sanitized(self) -> Self {
+        let (min, max) = Self::SENSITIVITY.into_inner();
+        let sensitivity = if self.sensitivity.is_finite() {
+            self.sensitivity.clamp(min, max)
+        } else {
+            Self::default().sensitivity
+        };
+        ControllerSettings { sensitivity, ..self }
+    }
+}
+
+impl Default for ControllerSettings {
+    fn default() -> Self {
+        ControllerSettings {
+            sensitivity: 1.0,
+            invert_y: false,
+            aim_assist: true,
+        }
+    }
+}
+
+/// Live controller readings before deadzones, for the pause screen. Right and up are positive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PadDebug {
+    pub lx: f32,
+    pub ly: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub l2: f32,
+    pub r2: f32,
+    /// How the hardware is being read, such as "standard" or "sony-hid".
+    pub mapping: String,
+}
+
+/// Runs saved before there was a choice were all endless ones.
+fn endless() -> PlayMode {
+    PlayMode::Endless
+}
+
 /// One finished run on the leaderboard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScoreEntry {
     pub callsign: String,
     pub score: u32,
+    /// Shift reached, or stage in the Escape Protocol.
     pub shift: u32,
+    #[serde(default = "endless")]
+    pub play_mode: PlayMode,
     pub bots: u32,
     pub victory: bool,
     pub timestamp_sec: u64,
@@ -468,6 +558,9 @@ pub struct ToastMsg {
 #[serde(rename_all = "camelCase")]
 pub struct HudSnapshot {
     pub mode: GameMode,
+    pub play_mode: PlayMode,
+    /// Set in the Escape Protocol only.
+    pub mission: Option<MissionStatus>,
     pub hp: i32,
     pub max_hp: i32,
     pub stamina: i32,
@@ -500,6 +593,9 @@ pub struct HudSnapshot {
     pub controller_name: Option<String>,
     /// The controller was used more recently than the keyboard and mouse.
     pub controller_active: bool,
+    pub controller_settings: ControllerSettings,
+    /// Set while a controller is connected.
+    pub pad_debug: Option<PadDebug>,
     /// Best runs, highest first.
     pub top_scores: Vec<ScoreEntry>,
     /// The run that just ended beat every earlier one.

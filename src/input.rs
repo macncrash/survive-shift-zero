@@ -4,7 +4,7 @@
 //! changes of game mode, so the two builds behave the same.
 
 use crate::sim::{GameSim, InputState};
-use crate::types::{GameMode, BUILDABLE_RECIPES};
+use crate::types::{ControllerSettings, GameMode, PlayMode, BUILDABLE_RECIPES};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -22,6 +22,19 @@ pub enum UiMessage {
     Resume,
     Restart,
     Mute,
+    /// Give up the run and go back to the title screen.
+    Menu,
+    /// Choose the kind of run on the title screen.
+    PlayMode {
+        mode: PlayMode,
+    },
+    Settings {
+        sensitivity: f32,
+        #[serde(rename = "invertY", alias = "invert_y")]
+        invert_y: bool,
+        #[serde(rename = "aimAssist", alias = "aim_assist")]
+        aim_assist: bool,
+    },
     /// The browser's saved leaderboard, as `scores::Leaderboard::to_json` wrote it.
     Scores {
         json: String,
@@ -51,12 +64,37 @@ impl UiMessage {
     /// A HUD button was clicked.
     pub fn is_click(&self) -> bool {
         use UiMessage::*;
-        matches!(self, Play | Resume | Restart | Mute | Slot { .. })
+        matches!(self, Play | Resume | Restart | Mute | Menu | PlayMode { .. } | Slot { .. })
     }
 
     /// The player did something in the page, so it has their attention.
     pub fn is_interaction(&self) -> bool {
-        self.is_click() || matches!(self, UiMessage::Keydown { .. } | UiMessage::Mousedown { .. })
+        use UiMessage::*;
+        self.is_click() || matches!(self, Keydown { .. } | Mousedown { .. } | Settings { .. })
+    }
+
+    /// Carry out a message that only concerns the simulation; anything else is handed back.
+    pub fn apply(self, sim: &mut GameSim, controls: &mut Controls) -> Option<Self> {
+        match self {
+            UiMessage::Play => sim.start_game(),
+            UiMessage::Pause => sim.pause_game(),
+            UiMessage::Resume => sim.resume_game(),
+            UiMessage::Restart => {
+                sim.restart_game();
+                controls.release_all();
+            }
+            UiMessage::Menu => {
+                sim.return_to_title();
+                controls.release_all();
+            }
+            UiMessage::PlayMode { mode } => sim.set_play_mode(mode),
+            UiMessage::Settings { sensitivity, invert_y, aim_assist } => {
+                sim.set_controller_settings(ControllerSettings { sensitivity, invert_y, aim_assist });
+            }
+            UiMessage::Slot { slot } => controls.input.select_slot = Some(slot),
+            other => return Some(other),
+        }
+        None
     }
 }
 
@@ -152,6 +190,8 @@ pub enum Command {
     TogglePause,
     ToggleMute,
     Confirm,
+    /// Pick the other kind of run on the title screen.
+    SwitchPlayMode,
 }
 
 impl Command {
@@ -161,6 +201,10 @@ impl Command {
             (Command::TogglePause, GameMode::Playing) => sim.pause_game(),
             (Command::TogglePause, GameMode::Paused) => sim.resume_game(),
             (Command::Confirm, GameMode::Title) => sim.start_game(),
+            (Command::SwitchPlayMode, GameMode::Title) => sim.set_play_mode(match sim.play_mode() {
+                PlayMode::Escape => PlayMode::Endless,
+                PlayMode::Endless => PlayMode::Escape,
+            }),
             (Command::Confirm, GameMode::Victory | GameMode::Gameover) => {
                 sim.restart_game();
                 controls.release_all();
@@ -298,6 +342,7 @@ impl Controls {
 
     /// Input for the next step. The drill keeps firing for as long as the button is held.
     pub fn for_step(&mut self, active_slot: u8) -> &mut InputState {
+        self.input.controller_active = self.pad_active;
         self.input.primary_pressed |= (self.primary_held || self.pad.primary) && active_slot == DRILL_SLOT;
         &mut self.input
     }
@@ -323,6 +368,11 @@ mod tests {
             r#"{"type":"resume"}"#,
             r#"{"type":"restart"}"#,
             r#"{"type":"mute"}"#,
+            r#"{"type":"menu"}"#,
+            r#"{"type":"playmode","mode":"escape"}"#,
+            r#"{"type":"playmode","mode":"endless"}"#,
+            r#"{"type":"settings","sensitivity":1.5,"invertY":true,"aimAssist":false}"#,
+            r#"{"type":"settings","sensitivity":1,"invert_y":false,"aim_assist":true}"#,
             r#"{"type":"scores","json":"[]"}"#,
             r#"{"type":"slot","slot":7}"#,
             r#"{"type":"keydown","code":"KeyW"}"#,

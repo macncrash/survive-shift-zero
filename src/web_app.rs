@@ -3,7 +3,7 @@
 //! web/play.html owns the page: it forwards input here, calls `WebGame::tick` once per
 //! animation frame, and hands the result to web/hud.js and web/web_audio.js.
 
-use crate::gamepad::{Gamepad, PadFrame, Rumble};
+use crate::gamepad::{browser_frame, Gamepad, Rumble};
 use crate::input::{self, Command, Controls, Key, UiMessage};
 use crate::render::Renderer;
 use crate::scores::Leaderboard;
@@ -121,25 +121,20 @@ impl WebGame {
     }
 
     /// `id` is the browser's `Gamepad.id`, which includes the USB vendor in most browsers.
-    pub fn gamepad_connected(&mut self, id: &str) {
-        self.gamepad.connect(id, None, None);
+    /// `mapping` is "standard", or "sony-hid" for a Sony controller the browser has not mapped.
+    pub fn gamepad_connected(&mut self, id: &str, mapping: &str) {
+        self.gamepad.connect(id, None, None, mapping);
     }
 
     pub fn gamepad_disconnected(&mut self) {
         self.gamepad.disconnect();
     }
 
-    /// State of the connected gamepad in the W3C standard layout: the four stick axes, bit N
-    /// of `buttons` for button N, and the values of L2 and R2.
-    #[allow(clippy::too_many_arguments)]
-    pub fn gamepad_frame(&mut self, lx: f32, ly: f32, rx: f32, ry: f32, buttons: u32, l2: f32, r2: f32) {
-        // The browser's vertical axes point down.
-        self.gamepad.set_frame(PadFrame {
-            left: (lx, -ly),
-            right: (rx, -ry),
-            triggers: (l2, r2),
-            buttons,
-        });
+    /// State of the connected gamepad as the browser reports it: all axes, bit N of `buttons`
+    /// for button N, and the values of buttons 6 and 7.
+    pub fn gamepad_frame(&mut self, axes: &[f32], buttons: u32, l2: f32, r2: f32) {
+        let frame = browser_frame(self.gamepad.mapping(), axes, buttons, (l2, r2));
+        self.gamepad.set_frame(frame);
     }
 
     /// Handle a message posted by web/hud.js.
@@ -151,27 +146,23 @@ impl WebGame {
         if message.is_click() {
             self.controls.pad_active = false;
         }
+        let Some(message) = message.apply(&mut self.sim, &mut self.controls) else {
+            return;
+        };
         match message {
-            UiMessage::Ready => {}
-            UiMessage::Play => self.sim.start_game(),
-            UiMessage::Pause => self.sim.pause_game(),
-            UiMessage::Resume => self.sim.resume_game(),
-            UiMessage::Restart => {
-                self.sim.restart_game();
-                self.controls.release_all();
-            }
             UiMessage::Mute => self.command(Command::ToggleMute),
             UiMessage::Scores { json } => {
                 if self.scores.merge_json(&json).is_none() {
                     warn("ignoring damaged high scores");
                 }
             }
-            UiMessage::Slot { slot } => self.controls.input.select_slot = Some(slot),
             UiMessage::Keydown { code } => self.set_key(&code, true),
             UiMessage::Keyup { code } => self.set_key(&code, false),
             UiMessage::Mousedown { button } => self.set_mouse_button(button, true),
             UiMessage::Mouseup { button } => self.set_mouse_button(button, false),
             UiMessage::Wheel { delta_y } => self.wheel(delta_y),
+            // `Ready` needs nothing here, and `apply` took the rest.
+            _ => {}
         }
     }
 

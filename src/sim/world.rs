@@ -30,6 +30,20 @@ pub struct Built {
     pub charge: f32,
 }
 
+/// Zone guarded by an interlock of the Escape Protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sector {
+    North,
+    West,
+    South,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Lock {
+    pub sector: Sector,
+    pub released: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Entity {
     pub id: u32,
@@ -56,6 +70,7 @@ pub struct Entity {
     /// Prop that is powered down for good; drawn darker.
     pub dormant: bool,
     pub built: Option<Built>,
+    pub interlock: Option<Lock>,
 }
 
 impl Entity {
@@ -246,6 +261,7 @@ impl World {
             restock: false,
             dormant: false,
             built: None,
+            interlock: None,
         });
         self.entities.last_mut().expect("entity was just pushed")
     }
@@ -545,6 +561,19 @@ impl World {
             self.drum(m, x, z);
         }
         self.pallet_stack(m, 14.0, 26.0, 3, true);
+    }
+
+    /// The three consoles of the Escape Protocol, each facing the hub.
+    pub fn build_interlocks(&mut self, m: &SimReadyManifest) {
+        for (sector, label, x, z, rot) in [
+            (Sector::North, "North Sector Interlock", 0.0, -26.0, -FRAC_PI_2),
+            (Sector::West, "West Sector Interlock", -27.0, 3.5, 0.0),
+            (Sector::South, "South Sector Interlock", 0.0, 26.0, FRAC_PI_2),
+        ] {
+            let e = self.spawn(m, EntityKind::Interlock, AssetKey::Breaker, Vec3::new(x, 0.0, z), rot, 1.5);
+            e.label = Some(label);
+            e.interlock = Some(Lock { sector, released: false });
+        }
     }
 
     fn build_corridor(&mut self, m: &SimReadyManifest) {

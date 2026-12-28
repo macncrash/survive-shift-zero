@@ -235,36 +235,47 @@ function connectInput(audio) {
 
 let padIndex = null; // index and id of the gamepad in use
 let padId = null;
+let padMapping = null;
 const PRESSED = 0.5;
 const isDown = (button) => button.pressed || button.value > PRESSED;
+const NO_AXES = new Float32Array(0);
+
+/** How to read a gamepad, or null if there is no telling a stick from a trigger. */
+function mappingOf(pad) {
+  if (pad.mapping === 'standard') return 'standard';
+  const sony =
+    /054c|dualsense|dualshock|playstation|ps5|ps4|wireless controller/i.test(pad.id) && !/xbox|045e|xinput/i.test(pad.id);
+  // Sony's raw report has a known layout; `browser_frame` in src/gamepad.rs decodes it.
+  return sony && pad.axes.length >= 4 ? 'sony-hid' : null;
+}
 
 function pollGamepad(audio) {
   let pads = [];
   try {
-    // Without the standard mapping there is no telling a stick from a trigger.
-    pads = [...navigator.getGamepads()].filter((p) => p && p.connected && p.mapping === 'standard');
+    pads = [...navigator.getGamepads()].filter((p) => p && p.connected && mappingOf(p));
   } catch {} // blocked by the embedding page's permissions policy
   // The gamepad last pressed drives the game.
   const current = pads.find((p) => p.index === padIndex);
   const pad = current?.buttons.some(isDown) ? current : pads.find((p) => p.buttons.some(isDown)) || current || pads[0];
   if (!pad) {
     if (padId !== null) game.gamepad_disconnected();
-    padIndex = padId = null;
+    padIndex = padId = padMapping = null;
     return;
   }
-  if (pad.index !== padIndex || pad.id !== padId) {
+  const mapping = mappingOf(pad);
+  if (pad.index !== padIndex || pad.id !== padId || mapping !== padMapping) {
     padIndex = pad.index;
     padId = pad.id;
-    game.gamepad_connected(pad.id);
+    padMapping = mapping;
+    game.gamepad_connected(pad.id, mapping);
   }
   // A page in the background must not be played by accident.
-  if (!document.hasFocus()) return game.gamepad_frame(0, 0, 0, 0, 0, 0, 0);
+  if (!document.hasFocus()) return game.gamepad_frame(NO_AXES, 0, 0, 0);
 
   const bits = pad.buttons.reduce((all, button, i) => (i < 17 && isDown(button) ? all | (1 << i) : all), 0);
   // Some browsers let a gamepad press start audio, others wait for a click or key.
   if (bits && navigator.userActivation?.isActive) audio.unlock();
-  const [lx = 0, ly = 0, rx = 0, ry = 0] = pad.axes;
-  game.gamepad_frame(lx, ly, rx, ry, bits, pad.buttons[6]?.value ?? 0, pad.buttons[7]?.value ?? 0);
+  game.gamepad_frame(Float32Array.from(pad.axes), bits, pad.buttons[6]?.value ?? 0, pad.buttons[7]?.value ?? 0);
 }
 
 function rumble({ strong, weak, durationMs }) {
